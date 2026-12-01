@@ -199,14 +199,22 @@ jobs:
           umask 077
           keychain="$RUNNER_TEMP/imagine-sign.keychain-db"
           p12="$RUNNER_TEMP/imagine-sign.p12"
-          trap 'rm -f "$p12"' EXIT
+          mac_p12="$RUNNER_TEMP/imagine-keychain.p12"
+          trap 'rm -f "$p12" "$mac_p12"' EXIT
           printf '%s' "$SIGNING_P12" | base64 -D > "$p12"
+          # Keychain on macOS 15 requires a legacy PKCS#12 MAC. Keep the key
+          # password-encrypted while repackaging the identity and its chain.
+          /usr/bin/openssl pkcs12 -export -out "$mac_p12" -macalg sha1 \
+            -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES \
+            -inkey <(/usr/bin/openssl pkcs12 -in "$p12" -nocerts -passin env:SIGNING_PASSWORD -passout env:SIGNING_PASSWORD) \
+            -in <(/usr/bin/openssl pkcs12 -in "$p12" -nokeys -passin env:SIGNING_PASSWORD) \
+            -passin env:SIGNING_PASSWORD -passout env:SIGNING_PASSWORD
           unlock=$(openssl rand -hex 32)
           security create-keychain -p "$unlock" "$keychain"
           security set-keychain-settings -lut 3600 "$keychain"
           security unlock-keychain -p "$unlock" "$keychain"
           security list-keychains -d user -s "$keychain" "$HOME/Library/Keychains/login.keychain-db"
-          security import "$p12" -k "$keychain" -P "$SIGNING_PASSWORD" -T /usr/bin/codesign
+          security import "$mac_p12" -k "$keychain" -P "$SIGNING_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$unlock" "$keychain" >/dev/null
 
       - name: Bundle and sign the app and final disk image
