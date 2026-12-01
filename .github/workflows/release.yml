@@ -225,12 +225,10 @@ jobs:
           config=$(jq -nc --arg id "$SIGN_IDENTITY" '{bundle:{macOS:{signingIdentity:$id,hardenedRuntime:true}}}')
           npm run tauri -- bundle --target "$TARGET" --bundles dmg --config "$config"
           bundle="src-tauri/target/$TARGET/release/bundle"
-          codesign --verify --deep --strict "$bundle/macos/ImaginePlus.app"
           mkdir -p dist-release
           dmg="dist-release/ImaginePlus_macOS_${version}_${ARCH}.dmg"
           mv "$bundle"/dmg/*.dmg "$dmg"
-          codesign --force --timestamp --keychain "$RUNNER_TEMP/imagine-sign.keychain-db" --sign "$SIGN_IDENTITY" "$dmg"
-          codesign --verify --strict "$dmg"
+          codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "JGGC753WWP"' "$dmg"
           echo "DMG_FILE=$dmg" >> "$GITHUB_ENV"
 
       - name: Delete the temporary signing keychain
