@@ -74,7 +74,7 @@ const isMac = navigator.platform.toLowerCase().includes('mac')
  * for natively decodable formats.
  */
 export async function ensureIntermediate(image: IImageFile): Promise<void> {
-  if (isMac) return
+  if (isMac || image.posterUrl) return
   if (image.ext !== SupportedExt.heic && image.ext !== SupportedExt.avif) return
 
   if (await invoke<boolean>('has_intermediate', { id: image.id })) return

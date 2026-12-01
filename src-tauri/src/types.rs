@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const SUPPORTED_EXTS: [&str; 6] = ["png", "jpg", "webp", "avif", "heic", "bmp"];
+pub const SUPPORTED_EXTS: [&str; 7] = ["gif", "png", "jpg", "webp", "avif", "heic", "bmp"];
 
 /// Mirror of `IImageFile` in modules/common/types.ts.
 /// `url` carries a plain absolute path; the frontend bridge converts it
@@ -15,6 +15,8 @@ pub struct ImageFile {
     pub original_name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_preview_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poster_url: Option<String>,
 }
 
 /// Mirror of `IResizeOptions`.
@@ -42,6 +44,8 @@ pub struct OptimizeOptions {
     pub progressive: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resize: Option<ResizeOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_frame_only: Option<bool>,
 }
 
 /// Mirror of `IBackendState`, extended with localized menu labels so the

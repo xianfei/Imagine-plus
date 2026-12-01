@@ -12,7 +12,12 @@
 .task-list-container {
   position: relative;
   flex: 1;
-  height: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.task-list {
+  overscroll-behavior: none;
 }
 
 .task-list > div {

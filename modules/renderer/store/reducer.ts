@@ -3,6 +3,8 @@ import { handleActions, Action } from 'redux-actions'
 import * as storage from './storage'
 import {
   IImageFile,
+  IOutputPreferences,
+  usesPalette,
   IOptimizeOptions,
   ITaskItem,
   TaskStatus,
@@ -10,7 +12,6 @@ import {
   SupportedExt,
   IState,
   IGlobals,
-  IDefaultOptions,
   IResizeOptions,
   ResizeMode,
   BusyKind,
@@ -20,7 +21,7 @@ import {
   ACTIONS,
   IDefaultOptionsPayload,
 } from './actions'
-import { isTaskSizeIncreased } from '../../common/task'
+import { defaultDropsAnimation, isTaskSizeIncreased } from '../../common/task'
 
 type Tasks = ITaskItem[]
 
@@ -43,6 +44,7 @@ export const createOptimizeOptions = (ext: SupportedExt) => {
       })
       break
 
+    case SupportedExt.gif:
     case SupportedExt.png:
       Object.assign(optimizeOptions, {
         color: 128,
@@ -108,34 +110,33 @@ function updateGlobalsPartial(state: IState, updater: Partial<IGlobals>): IState
   }))
 }
 
-function getInitialTaskOptions(exportExt: SupportedExt, defaultOptions: IDefaultOptions) {
-  return {
-    ...(defaultOptions[exportExt] || createOptimizeOptions(exportExt)),
-    exportExt,
+function getInitialTaskOptions(globals: IGlobals, source: SupportedExt, target?: SupportedExt) {
+  const { defaultOptions, outputPreferences, resizeOptions } = globals
+  const exportExt = target ?? defaultOptions[source]?.exportExt ?? source
+  const options = { ...(defaultOptions[exportExt] || createOptimizeOptions(exportExt)), exportExt }
+  const value = outputPreferences.qualityMatrix[source]?.[exportExt]
+  if (outputPreferences.matrixEnabled && value !== undefined) {
+    if (usesPalette(exportExt)) options.color = value
+    else options.quality = value
   }
+  if (resizeOptions.enabled) options.resize = resizeOptions
+  return options
 }
 
 export default handleActions<IState, any>({
-  [ACTIONS.TASK_ADD](state, action: Action<IImageFile[]>) {
-    const { defaultOptions, resizeOptions } = state.globals
-
-    return updateTaskList(state, (tasks) => [
-      ...tasks,
-      ...action.payload
-        .filter((image) => !tasks.some((task) => task.id === image.id))
-        .map<ITaskItem>((image) => {
-        const exportExt = defaultOptions[image.ext]?.exportExt || image.ext
-        const opts = getInitialTaskOptions(exportExt, defaultOptions)
-
-        return {
-          id: image.id,
-          image,
-          options: resizeOptions.enabled ? { ...opts, resize: resizeOptions } : opts,
-          status: TaskStatus.PENDING,
-          saved: false,
-        }
-      }),
-    ])
+  [ACTIONS.TASK_ADD](state, action: Action<IImageFile[]> & { meta?: { preserveAnimation: boolean } }) {
+    const existingIds = new Set(state.tasks.map((task) => task.id))
+    const added = action.payload.filter((image) => !existingIds.has(image.id)).map<ITaskItem>((image) => {
+      const keepFormat = action.meta?.preserveAnimation && defaultDropsAnimation(image, state.globals.defaultOptions)
+      return {
+        id: image.id,
+        image,
+        options: getInitialTaskOptions(state.globals, image.ext, keepFormat ? image.ext : undefined),
+        status: TaskStatus.PENDING,
+        saved: false,
+      }
+    })
+    return updateTaskList(state, (tasks) => [...tasks, ...added])
   },
 
   [ACTIONS.TASK_DELETE](state, action: Action<string[]>) {
@@ -161,12 +162,20 @@ export default handleActions<IState, any>({
     })
   },
 
-  [ACTIONS.TASK_UPDATE_EXPORT](state, action: Action<{ id: string, exportExt: SupportedExt }>) {
-    const { id, exportExt } = action.payload
-    const { defaultOptions } = state.globals
+  [ACTIONS.TASK_TOGGLE_PREVIEW](state, action: Action<string>) {
+    const task = state.tasks.find((item) => item.id === action.payload)
+    return task ? updateTaskItem(state, task.id, { previewPaused: !task.previewPaused }) : state
+  },
 
+  [ACTIONS.TASK_UPDATE_EXPORT](state, action: Action<{ id: string, exportExt: SupportedExt, firstFrameOnly?: boolean }>) {
+    const { id, exportExt, firstFrameOnly } = action.payload
+    const task = state.tasks.find((item) => item.id === id)
+    if (!task) return state
+
+    const options = getInitialTaskOptions(state.globals, task.image.ext, exportExt)
+    if (firstFrameOnly) options.firstFrameOnly = true
     return updateTaskItem(state, id, {
-      options: getInitialTaskOptions(exportExt, defaultOptions),
+      options,
       optimized: undefined,
       status: TaskStatus.PENDING,
       saved: false,
@@ -217,19 +226,19 @@ export default handleActions<IState, any>({
   },
 
   [ACTIONS.OPTIONS_APPLY](state) {
-    const { defaultOptions } = state.globals
+    return updateTaskList(state, (list) => list.map((item) => ({
+      ...item,
+      options: getInitialTaskOptions(state.globals, item.image.ext),
+      optimized: undefined,
+      status: TaskStatus.PENDING,
+      saved: false,
+    })))
+  },
 
-    return updateTaskList(state, (list) => list.map((item) => {
-      const extOptions = defaultOptions[item.image.ext]
-      const exportExt = extOptions?.exportExt ?? item.image.ext
-      return {
-        ...item,
-        options: getInitialTaskOptions(exportExt, defaultOptions),
-        optimized: undefined,
-        status: TaskStatus.PENDING,
-        saved: false,
-      }
-    }))
+  [ACTIONS.OUTPUT_PREFERENCES](state, action: Action<Partial<IOutputPreferences>>) {
+    const outputPreferences = { ...state.globals.outputPreferences, ...action.payload }
+    storage.saveSettings({ outputPreferences })
+    return updateGlobalsPartial(state, { outputPreferences })
   },
 
   [ACTIONS.TASK_SELECTED_ID_UPDATE](state, action: Action<string>) {
@@ -307,7 +316,14 @@ export default handleActions<IState, any>({
   tasks: [],
   globals: {
     optionsVisible: false,
+    outputPreferences: {
+      matrixEnabled: false,
+      qualityMatrix: {},
+      showOutputTotal: false,
+      ...storage.getSettings().outputPreferences,
+    },
     defaultOptions: {
+      gif: createOptimizeOptions(SupportedExt.gif),
       png: createOptimizeOptions(SupportedExt.png),
       jpg: createOptimizeOptions(SupportedExt.jpg),
       webp: createOptimizeOptions(SupportedExt.webp),

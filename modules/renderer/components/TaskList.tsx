@@ -21,7 +21,7 @@ export default function TaskList({
   const [ref, { width, height }] = useMeasure<HTMLDivElement>()
   const columnWidth = 260
   const rowHeight = columnWidth + 60
-  const columnCount = Math.floor((width - LIST_MARGIN * 2) / columnWidth)
+  const columnCount = Math.max(1, Math.floor((width - LIST_MARGIN * 2) / columnWidth))
   const rowCount = Math.ceil(tasks.length / columnCount)
   const taskCount = tasks.length
 
@@ -56,6 +56,7 @@ export default function TaskList({
         tasks.length ? (
           <FixedSizeGrid
             className="task-list"
+            style={{ overflowX: 'hidden' }}
             columnWidth={columnWidth}
             columnCount={columnCount}
             rowHeight={rowHeight}

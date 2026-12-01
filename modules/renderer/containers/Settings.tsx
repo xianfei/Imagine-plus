@@ -1,9 +1,12 @@
 import React, { useCallback, useEffect } from 'react'
-import { connect } from 'react-redux'
+import { connect, useStore } from 'react-redux'
+import { defaultDropsAnimation } from '../../common/task'
 import {
   SupportedExt,
+  usesPalette,
   IOptimizeOptions,
   IDefaultOptions,
+  IOutputPreferences,
   IState,
 } from '../../common/types'
 import Icon from '../components/Icon'
@@ -13,7 +16,7 @@ import ImageOptions from '../components/ImageOptions'
 import TargetTypeSelect from '../components/TargetTypeSelect'
 import actions from '../store/actionCreaters'
 import * as storage from '../store/storage'
-import { imagineAPI } from '../../bridge/web'
+import { confirmAnimationLoss, imagineAPI } from '../../bridge/web'
 import __ from '../../locales'
 import pkg from '../../../package.json'
 
@@ -23,6 +26,7 @@ const INPUT_EXTS: { ext: SupportedExt, label: string }[] = [
   { ext: SupportedExt.jpg, label: 'JPEG' },
   { ext: SupportedExt.png, label: 'PNG' },
   { ext: SupportedExt.webp, label: 'WebP' },
+  { ext: SupportedExt.gif, label: 'GIF' },
   { ext: SupportedExt.avif, label: 'AVIF' },
   { ext: SupportedExt.heic, label: 'HEIC' },
   { ext: SupportedExt.bmp, label: 'BMP' },
@@ -32,6 +36,7 @@ const OUTPUT_EXTS: { ext: SupportedExt, label: string }[] = [
   { ext: SupportedExt.jpg, label: 'JPEG' },
   { ext: SupportedExt.png, label: 'PNG' },
   { ext: SupportedExt.webp, label: 'WebP' },
+  { ext: SupportedExt.gif, label: 'GIF' },
   { ext: SupportedExt.avif, label: 'AVIF' },
 ]
 
@@ -64,18 +69,83 @@ function storeget<T>(key: string, def: T): T {
 
 interface IProps {
   visible: boolean
+  preferences: IOutputPreferences
   optionsMap: IDefaultOptions
 }
 
 interface IDispatchProps {
   onOptionsChange(ext: SupportedExt, options: IOptimizeOptions): void
+  onPreferencesChange(change: Partial<IOutputPreferences>): void
   onApply(): void
   onClose(): void
 }
 
+function QualityMatrixTable({
+  preferences, optionsMap, onPreferencesChange,
+}: Pick<IProps, 'preferences' | 'optionsMap'> & Pick<IDispatchProps, 'onPreferencesChange'>) {
+  return (
+    <>
+      <p className="section-desc">{__('quality_matrix_hint')}</p>
+      <table className="quality-matrix">
+        <thead>
+          <tr>
+            <th scope="col">{__('input_format')}</th>
+            {OUTPUT_EXTS.map(({ ext, label }) => (
+              <th scope="col" key={ext}>
+                {`${label} ${usesPalette(ext) ? __('colors') : '%'}`}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {INPUT_EXTS.map(({ ext: source, label: sourceLabel }) => (
+            <tr key={source}>
+              <th scope="row">{sourceLabel}</th>
+              {OUTPUT_EXTS.map(({ ext: target, label: targetLabel }) => {
+                const palette = usesPalette(target)
+                const row = preferences.qualityMatrix[source]
+                const fallback = optionsMap[target][palette ? 'color' : 'quality']
+                return (
+                  <td key={target}>
+                    <input
+                      type="number"
+                      min={palette ? 2 : 10}
+                      max={palette ? 256 : 100}
+                      aria-label={`${sourceLabel} → ${targetLabel}`}
+                      placeholder={String(fallback)}
+                      defaultValue={row?.[target] ?? ''}
+                      onChange={({ currentTarget: field }) => {
+                        if (!field.validity.valid) return
+                        const value = field.value === '' ? undefined : field.valueAsNumber
+                        if (value !== row?.[target]) {
+                          onPreferencesChange({
+                            qualityMatrix: {
+                              ...preferences.qualityMatrix,
+                              [source]: { ...row, [target]: value },
+                            },
+                          })
+                        }
+                      }}
+                      onBlur={(e) => {
+                        const field = e.currentTarget
+                        if (!field.validity.valid) field.value = String(row?.[target] ?? '')
+                      }}
+                      onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+                    />
+                  </td>
+                )
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
+  )
+}
+
 function Settings(props: IProps & IDispatchProps) {
   const {
-    visible, optionsMap, onOptionsChange, onApply, onClose,
+    visible, optionsMap, preferences, onPreferencesChange, onOptionsChange, onApply, onClose,
   } = props
 
   useEffect(() => {
@@ -98,6 +168,14 @@ function Settings(props: IProps & IDispatchProps) {
     storage.saveSettings({ concurrency: Number(e.target.value) || 0 })
   }, [])
 
+  const store = useStore<IState>()
+  const handleApply = async () => {
+    const { tasks, globals } = store.getState()
+    const affected = tasks.filter((task) => defaultDropsAnimation(task.image, globals.defaultOptions))
+    if (affected.length && !await confirmAnimationLoss(__('apply_static_defaults', affected.length))) return
+    onApply()
+  }
+
   const settings = storage.getSettings()
 
   return (
@@ -111,7 +189,7 @@ function Settings(props: IProps & IDispatchProps) {
           style={{ paddingLeft: navigator.platform.startsWith('Mac') ? '135px' : '55px' }}
         >
           <h1>{__('settings')}</h1>
-          <button type="button" className="apply-button" onClick={onApply}>
+          <button type="button" className="apply-button" onClick={handleApply}>
             <Icon name="doneall" />
             <span>{__('apply_existing')}</span>
           </button>
@@ -140,7 +218,24 @@ function Settings(props: IProps & IDispatchProps) {
         <section>
           <h2>{__('output_options')}</h2>
           <p className="section-desc">{__('output_options_desc')}</p>
-          {OUTPUT_EXTS.map(({ ext, label }) => (
+          <div className="settings-row">
+            <label htmlFor="quality-matrix-enabled">
+              <input
+                id="quality-matrix-enabled"
+                type="checkbox"
+                checked={preferences.matrixEnabled}
+                onChange={(e) => onPreferencesChange({ matrixEnabled: e.target.checked })}
+              />
+              {__('quality_matrix')}
+            </label>
+          </div>
+          {preferences.matrixEnabled ? (
+            <QualityMatrixTable
+              preferences={preferences}
+              optionsMap={optionsMap}
+              onPreferencesChange={onPreferencesChange}
+            />
+          ) : OUTPUT_EXTS.map(({ ext, label }) => (
             <div className="settings-row" key={ext}>
               <span className="row-label">{label}</span>
               <ImageOptions
@@ -155,6 +250,17 @@ function Settings(props: IProps & IDispatchProps) {
 
         <section>
           <h2>{__('general')}</h2>
+          <div className="settings-row">
+            <label htmlFor="show-output-total">
+              <input
+                id="show-output-total"
+                type="checkbox"
+                checked={preferences.showOutputTotal}
+                onChange={(e) => onPreferencesChange({ showOutputTotal: e.target.checked })}
+              />
+              {__('show_output_total')}
+            </label>
+          </div>
           <div className="settings-row">
             <label>
               <input
@@ -223,12 +329,16 @@ function Settings(props: IProps & IDispatchProps) {
 
 export default connect<IProps, IDispatchProps, Record<string, never>, IState>(
   (state) => ({
+    preferences: state.globals.outputPreferences,
     visible: state.globals.optionsVisible,
     optionsMap: state.globals.defaultOptions,
   }),
   (dispatch) => ({
     onOptionsChange(ext: SupportedExt, options: IOptimizeOptions) {
       dispatch(actions.defaultOptions({ ext, options }))
+    },
+    onPreferencesChange(change) {
+      dispatch(actions.outputPreferences(change))
     },
     onApply() {
       dispatch(actions.optionsApply())

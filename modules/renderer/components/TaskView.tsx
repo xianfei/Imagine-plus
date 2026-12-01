@@ -4,6 +4,7 @@ import Popper from './Popper'
 import Icon from './Icon'
 import ImageOptions from './ImageOptions'
 import SizeReduce from './SizeReduce'
+import AnimationBadge, { previewUrl } from './AnimationBadge'
 import TargetTypeSelect from './TargetTypeSelect'
 import {
   ITaskItem,
@@ -28,13 +29,21 @@ export interface ITaskOwnProps {
 
 export interface ITaskDispatchProps {
   onRemove(task: ITaskItem): void
+  onContextMenu(task: ITaskItem): void
   onClick(task: ITaskItem): void
   onSave(task: ITaskItem, type: SaveType): void
   onOptionsChange(id: string, options: IOptimizeOptions): void
-  onExportChange(id: string, ext: SupportedExt): void
+  onExportChange(id: string, ext: SupportedExt, firstFrameOnly?: boolean): void
 }
 
 class TaskView extends PureComponent<ITaskProps & ITaskDispatchProps, Empty> {
+  handleContextMenu = (e: MouseEvent<HTMLDivElement>) => {
+    const { target } = e
+    if (target instanceof Element && target.closest('button, input, textarea, select, [contenteditable]')) return
+    e.preventDefault()
+    this.props.onContextMenu(this.props.task)
+  }
+
   handleClear = (e: MouseEvent<HTMLElement>) => {
     this.stopEvent(e)
 
@@ -56,9 +65,9 @@ class TaskView extends PureComponent<ITaskProps & ITaskDispatchProps, Empty> {
     onOptionsChange(task.id, options)
   }
 
-  handleExtChange = (ext: SupportedExt) => {
+  handleExtChange = (ext: SupportedExt, firstFrameOnly?: boolean) => {
     const { task, onExportChange } = this.props
-    onExportChange(task.id, ext)
+    onExportChange(task.id, ext, firstFrameOnly)
   }
 
   handleSave = (e: MouseEvent<Element>, type: SaveType) => {
@@ -88,13 +97,14 @@ class TaskView extends PureComponent<ITaskProps & ITaskDispatchProps, Empty> {
     const exportExt = options.exportExt || image.ext
 
     return (
-      <div className={classnames('task-view', `-${task.status}`)}>
+      <div className={classnames('task-view', `-${task.status}`)} onContextMenu={this.handleContextMenu}>
         <div className="image-view" onClick={this.handleClick}>
           <img
-            src={destImage.url}
+            src={previewUrl(destImage, task.previewPaused)}
             loading="lazy"
             alt="Loading..."
           />
+          <AnimationBadge task={task} playable={!!destImage.posterUrl} />
           {options.resize?.enabled && (
             <span className="resize-tag">RESIZED</span>
           )}
@@ -164,6 +174,8 @@ class TaskView extends PureComponent<ITaskProps & ITaskDispatchProps, Empty> {
           <div>
             <div className="image-sizes">
               <TargetTypeSelect
+                animated={!!image.posterUrl}
+                firstFrameOnly={options.firstFrameOnly}
                 sourceExt={image.ext}
                 targetExt={exportExt}
                 onChange={this.handleExtChange}

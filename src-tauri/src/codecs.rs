@@ -74,12 +74,11 @@ pub fn encode_jpeg(rgba: &RgbaImage, quality: u8, progressive: bool) -> Result<V
     .map_err(|_| "mozjpeg panicked".to_string())?
 }
 
-/// Palette-quantized PNG matching sharp's `colors` option, via
-/// libimagequant — the same engine sharp/pngquant use, with full RGBA
-/// palette + Floyd-Steinberg dithering support (GPL-3.0-or-later).
-/// Note: interlaced/progressive PNG output is not supported by the
-/// png crate encoder; the option is ignored (divergence from sharp).
-pub fn encode_png(rgba: &RgbaImage, colors: u32) -> Result<Vec<u8>, String> {
+pub fn quantize(
+    rgba: &RgbaImage,
+    colors: u32,
+    reserve_transparent: bool,
+) -> Result<(Vec<imagequant::RGBA>, Vec<u8>), String> {
     let (width, height) = rgba.dimensions();
     let colors = colors.clamp(2, 256);
 
@@ -91,13 +90,24 @@ pub fn encode_png(rgba: &RgbaImage, colors: u32) -> Result<Vec<u8>, String> {
         .new_image_borrowed(pixels, width as usize, height as usize, 0.0)
         .map_err(|e| e.to_string())?;
 
+    if reserve_transparent {
+        img.add_fixed_color(imagequant::RGBA::new(0, 0, 0, 0))
+            .map_err(|e| e.to_string())?;
+    }
     let mut result = attr.quantize(&mut img).map_err(|e| e.to_string())?;
-    result
-        .set_dithering_level(1.0)
-        .map_err(|e| e.to_string())?;
+    result.set_dithering_level(1.0).map_err(|e| e.to_string())?;
 
-    let (palette, indices) = result.remapped(&mut img).map_err(|e| e.to_string())?;
+    result.remapped(&mut img).map_err(|e| e.to_string())
+}
 
+/// Palette-quantized PNG matching sharp's `colors` option, via
+/// libimagequant — the same engine sharp/pngquant use, with full RGBA
+/// palette + Floyd-Steinberg dithering support (GPL-3.0-or-later).
+/// Note: interlaced/progressive PNG output is not supported by the
+/// png crate encoder; the option is ignored (divergence from sharp).
+pub fn encode_png(rgba: &RgbaImage, colors: u32) -> Result<Vec<u8>, String> {
+    let (width, height) = rgba.dimensions();
+    let (palette, indices) = quantize(rgba, colors, false)?;
     let palette_flat: Vec<u8> = palette.iter().flat_map(|c| [c.r, c.g, c.b]).collect();
     let has_alpha = palette.iter().any(|c| c.a != 255);
     let trns: Vec<u8> = palette.iter().map(|c| c.a).collect();
@@ -114,7 +124,9 @@ pub fn encode_png(rgba: &RgbaImage, colors: u32) -> Result<Vec<u8>, String> {
         encoder.set_compression(png::Compression::High);
 
         let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-        writer.write_image_data(&indices).map_err(|e| e.to_string())?;
+        writer
+            .write_image_data(&indices)
+            .map_err(|e| e.to_string())?;
     }
 
     Ok(out)
@@ -122,8 +134,10 @@ pub fn encode_png(rgba: &RgbaImage, colors: u32) -> Result<Vec<u8>, String> {
 
 /// Lossy WebP via libwebp (statically linked).
 pub fn encode_webp(rgba: &RgbaImage, quality: u8) -> Result<Vec<u8>, String> {
-    let encoder = webp::Encoder::from_rgba(rgba.as_raw(), rgba.width(), rgba.height());
-    Ok(encoder.encode(quality as f32).to_vec())
+    webpx::EncoderConfig::new()
+        .quality(f32::from(quality))
+        .encode_rgba(rgba, rgba.width(), rgba.height(), webpx::Unstoppable)
+        .map_err(|e| e.to_string())
 }
 
 /// AVIF via ravif/rav1e (pure Rust, internally rayon-threaded).

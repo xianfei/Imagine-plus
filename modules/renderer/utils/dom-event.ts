@@ -1,4 +1,4 @@
-import { WheelEvent, SyntheticEvent } from 'react'
+import { SyntheticEvent } from 'react'
 
 interface IWheelData {
   type: 'zoom' | 'move'

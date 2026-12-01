@@ -60,6 +60,17 @@ export default class Popper extends PureComponent<IPopperProps, IPopperState> {
     }
   }
 
+  componentWillUnmount() {
+    const reference = this.popper?.reference
+    if (reference instanceof Element) {
+      reference.removeEventListener('mouseover', this.onmouseover)
+      reference.removeEventListener('mouseleave', this.onmouseleave)
+    }
+    window.clearTimeout(this.enterTimer)
+    window.clearTimeout(this.leaveTimer)
+    this.popper?.destroy()
+  }
+
   componentDidUpdate() {
     this.popper?.update()
   }

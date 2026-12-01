@@ -45,6 +45,7 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         ext: export_ext.clone(),
         original_name: image_file.original_name.clone(),
         source_preview_url: None,
+        poster_url: None,
     };
 
     // webviews cannot render HEIC: the decoded PNG intermediate doubles
@@ -56,6 +57,10 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
     // content-addressed cache hit: same input + options already encoded
     if let Ok(meta) = fs::metadata(&dest_path) {
         dest.size = meta.len();
+        let poster = crate::animation::poster_path(&dest.id);
+        if poster.is_file() {
+            dest.poster_url = Some(poster.to_string_lossy().into_owned());
+        }
         if wants_preview {
             if let Some(inter) = &intermediate {
                 if inter.exists() {
@@ -66,31 +71,55 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         return Ok(dest);
     }
 
-    // decode (via the ImageIO PNG intermediate for heic/avif)
-    let decode_path = if let Some(inter) = &intermediate {
-        if !inter.exists() {
-            native_decode::decode_to_png(&source_path, inter)?;
-        }
-        if wants_preview {
-            dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
-        }
-        inter.clone()
-    } else {
-        source_path
-    };
-
-    let source_bytes = fs::read(&decode_path).map_err(|e| e.to_string())?;
-
+    // Probe the original container before any platform still-image decoder
+    // can flatten an AVIF sequence to a single PNG.
+    let source_bytes = fs::read(&source_path).map_err(|e| e.to_string())?;
+    let animation = crate::animation::Animation::open(&source_bytes, &image_file.ext)
+        .map_err(|e| e.to_string())?;
     let keep_metadata = options.keep_metadata.unwrap_or(true);
-    let meta: Meta = if keep_metadata {
-        metadata::extract(&source_bytes)
+    let encoded = if let Some(mut animation) = animation {
+        let meta = if !keep_metadata {
+            Meta::default()
+        } else if image_file.ext == "avif" {
+            std::mem::take(&mut animation.metadata)
+        } else {
+            metadata::extract(&source_bytes)
+        };
+        crate::animation::encode(animation, &source_bytes, &image_file.ext, &export_ext, options, &meta)
+            .map_err(|e| e.to_string())?
     } else {
-        Meta::default()
+        let decoded;
+        let bytes = if let Some(inter) = &intermediate {
+            if !inter.exists() {
+                native_decode::decode_to_png(&source_path, inter)?;
+            }
+            if wants_preview {
+                dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
+            }
+            decoded = fs::read(inter).map_err(|e| e.to_string())?;
+            decoded.as_slice()
+        } else {
+            &source_bytes
+        };
+        let meta = if keep_metadata { metadata::extract(bytes) } else { Meta::default() };
+        let rgba = image::load_from_memory(bytes).map_err(|e| e.to_string())?.into_rgba8();
+        encode_still(rgba, &export_ext, options, &meta)?
     };
 
-    let img = image::load_from_memory(&source_bytes).map_err(|e| e.to_string())?;
-    let mut rgba = img.into_rgba8();
+    dest.poster_url =
+        crate::animation::poster(&encoded, &export_ext, &dest.id).map_err(|e| e.to_string())?;
+    fs::write(&dest_path, &encoded).map_err(|e| e.to_string())?;
+    dest.size = encoded.len() as u64;
 
+    Ok(dest)
+}
+
+pub(crate) fn encode_still(
+    mut rgba: RgbaImage,
+    export_ext: &str,
+    options: &OptimizeOptions,
+    meta: &Meta,
+) -> Result<Vec<u8>, String> {
     if let Some(resize) = &options.resize {
         if resize.enabled {
             rgba = apply_resize(rgba, resize)?;
@@ -99,21 +128,23 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
 
     let progressive = options.progressive.unwrap_or(true);
 
-    let encoded = match export_ext.as_str() {
+    let encoded = match export_ext {
+        "gif" => crate::animation::encode_still_gif(rgba, options.color.unwrap_or(256))
+            .map_err(|e| e.to_string())?,
         "jpg" => {
             let quality = options.quality.unwrap_or(70);
             let bytes = codecs::encode_jpeg(&rgba, quality, progressive)?;
-            metadata::embed(bytes, &meta)
+            metadata::embed(bytes, meta)
         }
         "png" => {
             let colors = options.color.unwrap_or(256);
             let bytes = codecs::encode_png(&rgba, colors)?;
-            metadata::embed(bytes, &meta)
+            metadata::embed(bytes, meta)
         }
         "webp" => {
             let quality = options.quality.unwrap_or(80);
             let bytes = codecs::encode_webp(&rgba, quality)?;
-            metadata::embed(bytes, &meta)
+            metadata::embed(bytes, meta)
         }
         "avif" => {
             let quality = options.quality.unwrap_or(50);
@@ -129,10 +160,7 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         }
     };
 
-    fs::write(&dest_path, &encoded).map_err(|e| e.to_string())?;
-    dest.size = encoded.len() as u64;
-
-    Ok(dest)
+    Ok(encoded)
 }
 
 /// Persist raw RGBA (decoded in the webview on platforms without native
@@ -183,7 +211,7 @@ fn convert_to_srgb(rgba: &mut RgbaImage, icc: &[u8]) {
 
 /// Port of `applyResize` in modules/optimizers/index.ts, on top of
 /// fast_image_resize.
-fn apply_resize(rgba: RgbaImage, resize: &ResizeOptions) -> Result<RgbaImage, String> {
+pub(crate) fn apply_resize(rgba: RgbaImage, resize: &ResizeOptions) -> Result<RgbaImage, String> {
     let (width, height) = rgba.dimensions();
     let value = resize.value.max(1);
 
@@ -257,6 +285,7 @@ mod tests {
             ext: ext.to_string(),
             original_name: format!("/tmp/test-source.{ext}"),
             source_preview_url: None,
+            poster_url: None,
         }
     }
 
@@ -396,6 +425,7 @@ mod tests {
             ext: "jpg".into(),
             original_name: src_path.clone(),
             source_preview_url: None,
+            poster_url: None,
         };
 
         for run in 0..3 {
@@ -439,6 +469,7 @@ mod tests {
             ext: "heic".into(),
             original_name: "/tmp/test.heic".into(),
             source_preview_url: None,
+            poster_url: None,
         };
 
         let options = OptimizeOptions {
@@ -457,3 +488,149 @@ mod tests {
     }
 }
 
+
+#[cfg(test)]
+mod animation_tests {
+    use super::optimize;
+    use crate::files::save_files_tmp;
+    use crate::files::tmpdir;
+    use crate::types::{OptimizeOptions, ResizeOptions};
+    use image::RgbaImage;
+    use image::{codecs::png::PngDecoder, metadata::LoopCount, AnimationDecoder, Delay, Frame};
+    use std::io::Cursor;
+    use std::{fs, path::PathBuf};
+
+    #[test]
+    fn animated_import_resize_and_export() {
+        let _ = fs::create_dir_all(tmpdir());
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        // All fixtures display the same four frames. The 16-bit APNG also has
+        // a separate poster, partial frames, and previous/background disposal.
+        for ext in ["png", "webp", "gif", "avif"] {
+            // Use a distinct import path per run to exercise the encoder, bypassing prior cache entries.
+            let source = tmpdir().join(format!("animation-test-{}.{ext}", std::process::id()));
+            fs::copy(fixtures.join(format!("animation.{ext}")), &source).unwrap();
+            let input = save_files_tmp(std::slice::from_ref(&source)).pop().unwrap();
+            fs::remove_file(source).unwrap();
+            assert_eq!(input.ext, ext);
+            assert!(PathBuf::from(input.poster_url.as_ref().unwrap()).is_file());
+            for still_format in ["png", "gif", "webp", "jpg", "avif"] {
+                let still = optimize(
+                    &input,
+                    &OptimizeOptions {
+                        export_ext: Some(still_format.into()),
+                        first_frame_only: Some(true),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                assert!(still.poster_url.is_none());
+                if still_format == "avif" {
+                    let bytes = fs::read(&still.url).unwrap();
+                    assert!(crate::animation::Animation::open(&bytes, "avif").unwrap().is_none());
+                    continue;
+                }
+                // The APNG has a separate yellow poster; the first displayed animation frame is red.
+                let first = image::open(&still.url).unwrap().into_rgba8();
+                assert!(first.get_pixel(2, 2)[0] > 220 && first.get_pixel(2, 2)[1] < 30);
+                if still_format == "gif" {
+                    let bytes = fs::read(still.url).unwrap();
+                    let decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes)).unwrap();
+                    assert_eq!(decoder.into_frames().count(), 1);
+                }
+            }
+            for output in ["png", "webp", "gif", "avif"] {
+                let options = OptimizeOptions {
+                    color: Some(8),
+                    quality: Some(90),
+                    export_ext: Some(output.into()),
+                    resize: Some(ResizeOptions {
+                        enabled: true,
+                        mode: "SCALE".into(),
+                        value: 50,
+                    }),
+                    ..Default::default()
+                };
+                let result = optimize(&input, &options).unwrap();
+                assert!(PathBuf::from(result.poster_url.as_ref().unwrap()).is_file());
+                assert_eq!(
+                    optimize(&input, &options).unwrap().poster_url,
+                    result.poster_url
+                );
+                let bytes = fs::read(&result.url).unwrap();
+                assert_eq!(result.size, bytes.len() as u64);
+                let frames = if output == "png" {
+                    let decoder = PngDecoder::new(Cursor::new(bytes)).unwrap().apng().unwrap();
+                    assert!(matches!(decoder.loop_count(), LoopCount::Finite(n) if n.get() == 3));
+                    decoder.into_frames().collect_frames().unwrap()
+                } else if output == "avif" {
+                    let animation = crate::animation::Animation::open(&bytes, "avif").unwrap().unwrap();
+                    let (plays, frames) = animation.into_test_frames();
+                    assert_eq!(plays, 3);
+                    frames
+                } else if output == "gif" {
+                    assert_eq!(
+                        gif::DecodeOptions::new()
+                            .read_info(bytes.as_slice())
+                            .unwrap()
+                            .repeat(),
+                        gif::Repeat::Finite(2)
+                    );
+                    image::codecs::gif::GifDecoder::new(Cursor::new(bytes))
+                        .unwrap()
+                        .into_frames()
+                        .collect_frames()
+                        .unwrap()
+                } else {
+                    let mut decoder = webpx::AnimationDecoder::new(&bytes).unwrap();
+                    assert_eq!(decoder.info().loop_count, 3);
+                    decoder
+                        .decode_all()
+                        .unwrap()
+                        .into_iter()
+                        .map(|f| {
+                            let rgba = RgbaImage::from_raw(f.width, f.height, f.data).unwrap();
+                            Frame::from_parts(
+                                rgba,
+                                0,
+                                0,
+                                Delay::from_numer_denom_ms(f.duration_ms, 1),
+                            )
+                        })
+                        .collect()
+                };
+
+                let red = [255, 0, 0, 255];
+                let green = [0, 255, 0, 255];
+                let blue = [0, 0, 255, 255];
+                let clear = [0; 4];
+                let expected = [
+                    (40, red, clear),
+                    (130, red, green),
+                    (70, blue, clear),
+                    (270, clear, green),
+                ];
+                assert_eq!(frames.len(), expected.len());
+                for (frame, (ms, left, right)) in frames.iter().zip(expected) {
+                    let (n, d) = frame.delay().numer_denom_ms();
+                    assert_eq!(n, ms * d);
+                    let rgba = frame.buffer();
+                    assert_eq!(rgba.dimensions(), (16, 8));
+                    for (x, color) in [(2, left), (13, right)] {
+                        let pixel = rgba.get_pixel(x, 4).0;
+                        assert!(
+                            pixel[3].abs_diff(color[3]) <= 2,
+                            "{ext} to {output}: pixel {x}: {pixel:?}"
+                        );
+                        if color[3] != 0 {
+                            assert!(
+                                pixel.iter().zip(color).all(|(v, c)| v.abs_diff(c) <= 15),
+                                "{ext} to {output}: {pixel:?} vs {color:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

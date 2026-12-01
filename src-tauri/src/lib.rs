@@ -1,3 +1,4 @@
+mod animation;
 mod codecs;
 mod commands;
 mod config_store;

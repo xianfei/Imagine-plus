@@ -71,11 +71,13 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
   }
 
   componentDidMount() {
+    this.backdrop?.addEventListener('wheel', this.handleWheel, { passive: false })
     document.addEventListener('mousemove', this.handleMouseMove)
     document.addEventListener('mouseup', this.handleMouseUp)
   }
 
   componentWillUnmount() {
+    this.backdrop?.removeEventListener('wheel', this.handleWheel)
     document.removeEventListener('mousemove', this.handleMouseMove)
     document.removeEventListener('mouseup', this.handleMouseUp)
   }
@@ -115,6 +117,7 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
   }
 
   handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return
     e.preventDefault()
     this.dragging = true
     this.prevScreenX = e.screenX
@@ -138,15 +141,16 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
     this.dragging = false
   }
 
-  handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+  handleWheel = (e: WheelEvent) => {
+    if (!this.backdrop) return
     e.preventDefault()
 
     const wheelData = getWheelFromEvent(e)
     const { state } = this
 
     if (wheelData.type === 'zoom') {
-      const target = e.currentTarget
-      const mousePosition = eventOffset(e.nativeEvent, target)
+      const target = this.backdrop
+      const mousePosition = eventOffset(e, target)
 
       const zoom = zoomCoop(state.zoom * wheelData.zoom)
       const mouseX = mousePosition.x - target.clientWidth / 2
@@ -292,7 +296,6 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
     return (
       <div
         className="backdrop"
-        onWheel={this.handleWheel}
         ref={(el) => { this.backdrop = el }}
       >
         <div className={classnames('material-wall', `-${material}`)} />

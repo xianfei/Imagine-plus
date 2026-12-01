@@ -5,6 +5,7 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
+import { Menu } from '@tauri-apps/api/menu'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
   IImageFile,
@@ -27,6 +28,7 @@ function normalizeImage(image: IImageFile): IImageFile {
   return {
     ...image,
     url: image.url ? convertFileSrc(image.url) : image.url,
+    posterUrl: image.posterUrl ? convertFileSrc(image.posterUrl) : undefined,
     sourcePreviewUrl: image.sourcePreviewUrl
       ? convertFileSrc(image.sourcePreviewUrl)
       : image.sourcePreviewUrl,
@@ -94,6 +96,18 @@ const logger: ImagineAPI['logger'] = {
 export function createTauriAPI(): ImagineAPI {
   const api: ImagineAPI = {
     logger,
+    async showContextMenu(items) {
+      const menu = await Menu.new({ id: 'task-context', items })
+      try {
+        await menu.popup()
+      } finally {
+        await menu.close()
+      }
+    },
+    async confirm(message: string) {
+      const result = await invoke<string>('plugin:dialog|message', { message, buttons: 'OkCancel' })
+      return result === 'Ok'
+    },
 
     ipcSend(channel: string, payload?: unknown) {
       switch (channel) {

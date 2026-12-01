@@ -9,6 +9,8 @@
   width: 100%;
   height: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: none;
   padding: 66px 0 40px;
 
   .settings-header {
@@ -157,5 +159,24 @@
         color: #5788c0;
       }
     }
+  }
+}
+
+.quality-matrix {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 12px;
+  color: #555;
+
+  th, td {
+    padding: 4px;
+    text-align: start;
+  }
+
+  input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 4px;
   }
 }

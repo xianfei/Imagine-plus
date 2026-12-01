@@ -20,6 +20,13 @@ export interface IFileDropHandlers {
 }
 
 export interface ImagineAPI {
+  showContextMenu?(items: {
+    id: string
+    text: string
+    enabled?: boolean
+    action(): void
+  }[]): Promise<void>
+  confirm?(message: string): Promise<boolean>
   logger: ILogger
   ipcSend<T extends keyof RendererIpcPayload>(channel: T, payload: RendererIpcPayload[T]): void,
   ipcSendSync<T extends keyof RendererIpcPayload>(channel: T, payload: RendererIpcPayload[T]): unknown

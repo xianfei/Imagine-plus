@@ -19,6 +19,7 @@ export interface IResizeOptions {
 }
 
 export enum SupportedExt {
+  gif = 'gif',
   png = 'png',
   jpg = 'jpg',
   webp = 'webp',
@@ -81,6 +82,8 @@ export interface IImageFile {
   size: number
   ext: SupportedExt
   originalName: string
+  /** Static first-frame preview, present for animated files. */
+  posterUrl?: string
 
   /**
    * displayable preview of the source image for formats the webview
@@ -91,7 +94,9 @@ export interface IImageFile {
 }
 
 export interface IOptimizeOptions {
-  /** 2~256, for PNG */
+  firstFrameOnly?: boolean
+
+  /** 2~256, for PNG and GIF */
   color?: number
 
   /** 10~100, for JPEG/WebP/AVIF */
@@ -110,6 +115,7 @@ export interface ITaskItem {
   id: string
   image: IImageFile
   options: IOptimizeOptions
+  previewPaused?: boolean
   optimized?: IImageFile
   status: TaskStatus
   /** true only after the current optimized result is written successfully */
@@ -127,7 +133,12 @@ export interface IBackendState {
   aloneMode: boolean
 }
 
+export const usesPalette = (ext: SupportedExt) => ext === SupportedExt.gif || ext === SupportedExt.png
+
+export const supportsAnimation = (ext: SupportedExt) => usesPalette(ext) || ext === SupportedExt.webp || ext === SupportedExt.avif
+
 export interface IDefaultOptions {
+  gif: IOptimizeOptions
   jpg: IOptimizeOptions
   png: IOptimizeOptions
   webp: IOptimizeOptions
@@ -136,7 +147,16 @@ export interface IDefaultOptions {
   bmp: IOptimizeOptions
 }
 
+export type QualityMatrix = Partial<Record<SupportedExt, Partial<Record<SupportedExt, number>>>>
+
+export interface IOutputPreferences {
+  matrixEnabled: boolean
+  qualityMatrix: QualityMatrix
+  showOutputTotal: boolean
+}
+
 export interface IGlobals {
+  outputPreferences: IOutputPreferences
   activeId?: string
   updateInfo?: IUpdateInfo
   optionsVisible: boolean

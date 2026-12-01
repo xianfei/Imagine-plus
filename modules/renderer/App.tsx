@@ -3,6 +3,7 @@ import classnames from 'classnames'
 import { Provider } from 'react-redux'
 import List from './containers/List'
 import ActionBar from './containers/ActionBar'
+import OutputTotal from './containers/OutputTotal'
 import Alone from './containers/Alone'
 import Settings from './containers/Settings'
 import BusyOverlay from './components/BusyOverlay'
@@ -26,6 +27,8 @@ class App extends PureComponent<Record<string, never>, { onion: number }> {
   }
 
   componentDidMount() {
+    document.addEventListener('contextmenu', this.handleContextMenu)
+    document.addEventListener('dragstart', this.handleImageDrag)
     window.addEventListener('beforeunload', this.handleBeforeClose)
 
     // OS file drags arrive through Tauri's native drag-drop events with
@@ -42,7 +45,21 @@ class App extends PureComponent<Record<string, never>, { onion: number }> {
   }
 
   componentWillUnmount() {
+    document.removeEventListener('contextmenu', this.handleContextMenu)
+    document.removeEventListener('dragstart', this.handleImageDrag)
     window.removeEventListener('beforeunload', this.handleBeforeClose)
+  }
+
+  handleContextMenu = (event: MouseEvent) => {
+    // Portals containing settings and previews also live under document.body.
+    const { target } = event
+    if (target instanceof HTMLElement && (target.isContentEditable
+      || target.matches('textarea, input[type="number"], input[type="text"], input:not([type])'))) return
+    event.preventDefault()
+  }
+
+  handleImageDrag = (event: Event) => {
+    if (event.target instanceof HTMLImageElement) event.preventDefault()
   }
 
   handleBeforeClose = (e: Event) => {
@@ -78,6 +95,7 @@ class App extends PureComponent<Record<string, never>, { onion: number }> {
         >
           <ActionBar />
           <List />
+          <OutputTotal />
         </div>
         <Alone />
         <Settings />

@@ -8,15 +8,24 @@ What's changed in this fork:
 - UI improvements
 - More features (keep metadata, progressive encode, etc.)
 - Comparison mode
-- Refactor with [Tauri 2](https://v2.tauri.app/) for very small app bundle (~9 MB on macOS, vs ~100 MB+ for the Electron build, v0.10 and above)
+- Refactor with [Tauri 2](https://v2.tauri.app/) for a smaller desktop app bundle (v0.10 and above)
 - Support more formats (see the table below)
 
-|  | from JPG | from PNG | from WebP | from AVIF | from HEIC | from BMP |
-| --- | --- | --- | --- | --- | --- | --- |
-| to JPG | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| to PNG | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| to WebP | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| to AVIF | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+|  | from JPG | from PNG | from WebP | from AVIF | from HEIC | from BMP | from GIF |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| to JPG | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| to PNG | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| to WebP | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| to AVIF | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| to GIF | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+
+GIF, APNG (`.png` or `.apng`), animated WebP and animated AVIF (`.avif` or
+`.avifs`) can be compressed, resized and converted between all four formats.
+The animation badge switches playback on or off for previews. JPEG and the first-frame export
+options show a warning that the remaining frames will be discarded.
+
+Settings can also store quality by input/output format pair (color count for
+PNG and GIF) and show the total original and output sizes for completed tasks at the bottom of the list.
 
 - Added batch image resizing function (v0.9 and above)
 
@@ -49,11 +58,11 @@ This branch is the [Tauri 2](https://v2.tauri.app/) edition: the app shell
 is Rust (`src-tauri/`) and image processing runs on a statically linked
 Rust codec stack — mozjpeg for JPEG (the same encoder sharp used),
 libimagequant palette quantization for PNG, libwebp for WebP, ravif
-(rav1e) for AVIF, macOS ImageIO for HEIC/AVIF decode with a webview
+(rav1e) for still AVIF and libavif/libaom for AVIF sequences (CMake 3.22+ required
+at build time), macOS ImageIO for still HEIC/AVIF decode with a webview
 libheif fallback elsewhere, and fast_image_resize for SIMD Lanczos3
-resizing. EXIF/ICC metadata is preserved via img-parts. Everything
-compiles into a single binary: the macOS app bundle is ~9 MB (vs
-~100 MB+ for the Electron build, which lives on the `master` branch).
+resizing. EXIF/ICC metadata is preserved via img-parts. The native codecs
+are bundled into the app.
 
 Node.js is only needed as a build tool (Vite bundles the React UI);
 there is no Node runtime in the shipped app.

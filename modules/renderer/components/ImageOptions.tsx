@@ -59,6 +59,7 @@ export default class ImageOptions extends PureComponent<ImageOptionsProps, Empty
     const { ext } = this.props
 
     switch (ext) {
+      case SupportedExt.gif:
       case SupportedExt.png:
         return this.renderPNG()
       case SupportedExt.jpg:

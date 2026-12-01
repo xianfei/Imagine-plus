@@ -1,3 +1,4 @@
+import { defaultDropsAnimation } from '../../common/task'
 import actions from '../store/actionCreaters'
 import { getActiveTask } from '../store/selectors'
 import store from '../store/store'
@@ -7,7 +8,7 @@ import {
 import { showMessage } from '../components/Messager'
 import * as apis from '../apis'
 import __ from '../../locales'
-import { imagineAPI } from '../../bridge/web'
+import { confirmAnimationLoss, imagineAPI } from '../../bridge/web'
 
 export default function listenIpc() {
   if (!imagineAPI) {
@@ -47,8 +48,13 @@ export default function listenIpc() {
     apis.fileSaveAll(type)
   })
 
-  imagineAPI.ipcListen(IpcChannel.FILE_SELECTED, (data: IImageFile[]) => {
-    store.dispatch(actions.taskAdd(data))
+  imagineAPI.ipcListen(IpcChannel.FILE_SELECTED, async (data: IImageFile[]) => {
+    const { tasks, globals } = store.getState()
+    const existingIds = new Set(tasks.map((task) => task.id))
+    const affected = data.filter((image) => !existingIds.has(image.id) && defaultDropsAnimation(image, globals.defaultOptions))
+    // Cancel keeps the original animated format while still importing the batch.
+    const preserveAnimation = affected.length > 0 && !await confirmAnimationLoss(__('import_static_defaults', affected.length))
+    store.dispatch(actions.taskAdd(data, preserveAnimation))
   })
 
   imagineAPI.ipcListen(IpcChannel.APP_UPDATE, (data: IUpdateInfo) => {

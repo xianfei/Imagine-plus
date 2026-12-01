@@ -3,7 +3,7 @@
  */
 
 import { imagineAPI } from '../../bridge/web'
-import { IDefaultOptions } from '../../common/types'
+import { IDefaultOptions, IOutputPreferences } from '../../common/types'
 
 interface IStorageContent {
   defaultOptions: IDefaultOptions,
@@ -38,6 +38,7 @@ export const saveOptions = (options: IStorageContent) => {
  * renderer-only app settings (no backend involvement needed)
  */
 interface IAppSettings {
+  outputPreferences?: IOutputPreferences
   /** locale code, or 'auto' to follow the system */
   language?: string
   /** max parallel optimize tasks; 0/undefined = auto (cores - 1) */

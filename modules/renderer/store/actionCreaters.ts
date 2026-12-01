@@ -5,6 +5,7 @@ import {
 } from './actions'
 import {
   IImageFile,
+  IOutputPreferences,
   IOptimizeOptions,
   IUpdateInfo,
   IResizeOptions,
@@ -13,7 +14,9 @@ import {
 } from '../../common/types'
 
 export default {
-  taskAdd: createAction<IImageFile[]>(ACTIONS.TASK_ADD),
+  taskAdd: (images: IImageFile[], preserveAnimation = false) => ({
+    type: ACTIONS.TASK_ADD, payload: images, meta: { preserveAnimation },
+  }),
 
   taskDelete: createAction<string[]>(ACTIONS.TASK_DELETE),
 
@@ -29,13 +32,11 @@ export default {
     (id, options) => ({ id, options }),
   ),
 
-  taskUpdateExport: createAction<{
-    id: string
-    exportExt: SupportedExt
-  }, string, SupportedExt>(
-    ACTIONS.TASK_UPDATE_EXPORT,
-    (id, exportExt) => ({ id, exportExt }),
-  ),
+  taskUpdateExport: (id: string, exportExt: SupportedExt, firstFrameOnly = false) => ({
+    type: ACTIONS.TASK_UPDATE_EXPORT, payload: { id, exportExt, firstFrameOnly },
+  }),
+
+  togglePreview: createAction<string>(ACTIONS.TASK_TOGGLE_PREVIEW),
 
   taskOptimizeStart: createAction<string>(ACTIONS.TASK_OPTIMIZE_START),
 
@@ -52,6 +53,8 @@ export default {
   optionsVisible: createAction<boolean>(ACTIONS.OPTIONS_VISIBLE_UPDATE),
 
   defaultOptions: createAction<IDefaultOptionsPayload>(ACTIONS.DEFAULT_OPTIONS_UPDATE),
+
+  outputPreferences: createAction<Partial<IOutputPreferences>>(ACTIONS.OUTPUT_PREFERENCES),
 
   optionsApply: createAction(ACTIONS.OPTIONS_APPLY),
 

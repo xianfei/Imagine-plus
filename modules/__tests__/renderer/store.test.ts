@@ -5,7 +5,7 @@ import '../_tools/before-test'
 
 import { createStore } from '../../renderer/store/store'
 import actions from '../../renderer/store/actionCreaters'
-import { getUnsavedTaskCount } from '../../renderer/store/selectors'
+import { getOutputTotal, getUnsavedTaskCount } from '../../renderer/store/selectors'
 import {
   IImageFile,
   TaskStatus,
@@ -330,6 +330,7 @@ test('set globalOptions', () => {
   }))
 
   expect(store.getState().globals.defaultOptions).toEqual({
+    gif: { color: 128, exportExt: SupportedExt.gif },
     png: {
       color: 8,
       exportExt: SupportedExt.png,
@@ -385,4 +386,94 @@ test('set globalOptions', () => {
       saved: false,
     },
   ])
+})
+
+test('matrix defaults follow the source and destination on import, format change and re-apply', () => {
+  const store = createStore()
+  store.dispatch(actions.defaultOptions({
+    ext: SupportedExt.png, options: { color: 128, exportExt: SupportedExt.jpg },
+  }))
+  store.dispatch(actions.outputPreferences({
+    matrixEnabled: true, qualityMatrix: { png: { jpg: 95, png: 32 } },
+  }))
+  store.dispatch(actions.taskAdd([image1, image2]))
+  const options = () => store.getState().tasks.map((task) => task.options)
+  expect(options().map((o) => o.quality)).toEqual([95, 80])
+  store.dispatch(actions.taskUpdateExport(image1.id, SupportedExt.png))
+  expect(options()[0].color).toBe(32)
+  store.dispatch(actions.taskUpdateExport(image1.id, SupportedExt.webp))
+  expect(options()[0].quality).toBe(80)
+  store.dispatch(actions.optionsApply())
+  expect(options()[0].quality).toBe(95)
+  store.dispatch(actions.outputPreferences({ matrixEnabled: false }))
+  store.dispatch(actions.optionsApply())
+  expect(options()[0].quality).toBe(80)
+  store.dispatch(actions.outputPreferences({ matrixEnabled: true }))
+  store.dispatch(actions.optionsApply())
+  expect(options()[0].quality).toBe(95)
+})
+
+test('original and output sizes count the same completed results', () => {
+  const store = createStore()
+  const summary = () => getOutputTotal(store.getState())
+  store.dispatch(actions.taskAdd([image1, image2]))
+  store.dispatch(actions.taskOptimizeSuccess(image1.id, { ...image1, size: 37 }))
+  store.dispatch(actions.taskOptimizeFail(image2.id))
+  expect(summary()).toEqual({
+    count: 1,
+    originalBytes: 100,
+    outputBytes: 37,
+    total: 2,
+  })
+  store.dispatch(actions.taskOptimizeSuccess(image2.id, { ...image2, size: 50 }))
+  expect(summary()).toEqual({
+    count: 2,
+    originalBytes: 201,
+    outputBytes: 87,
+    total: 2,
+  })
+  store.dispatch(actions.taskUpdateExport(image1.id, SupportedExt.jpg))
+  expect(summary()).toEqual({
+    count: 1,
+    originalBytes: 101,
+    outputBytes: 50,
+    total: 2,
+  })
+  store.dispatch(actions.taskDelete([image2.id]))
+  expect(summary()).toEqual({
+    count: 0,
+    originalBytes: 0,
+    outputBytes: 0,
+    total: 1,
+  })
+})
+
+test('stopping an animation preview keeps the completed output and its encoding options', () => {
+  const store = createStore()
+  const gif = { ...image1, ext: SupportedExt.gif, posterUrl: 'source-poster.png' }
+  store.dispatch(actions.taskAdd([gif]))
+  store.dispatch(actions.taskOptimizeSuccess(gif.id, { ...gif, id: 'optimized' }))
+  const completed = store.getState().tasks[0]
+  store.dispatch(actions.togglePreview(gif.id))
+  const paused = store.getState().tasks[0]
+  expect(paused.previewPaused).toBe(true)
+  expect(paused.status).toBe(TaskStatus.DONE)
+  expect(paused.options).toBe(completed.options)
+  expect(paused.optimized).toBe(completed.optimized)
+  store.dispatch(actions.taskUpdateExport(gif.id, SupportedExt.gif, true))
+  expect(store.getState().tasks[0].options.firstFrameOnly).toBe(true)
+  store.dispatch(actions.taskUpdateExport(gif.id, SupportedExt.gif))
+  expect(store.getState().tasks[0].options.firstFrameOnly).toBeUndefined()
+})
+
+test('declining a static import default preserves animations and applies the mapping to still GIFs', () => {
+  const store = createStore()
+  store.dispatch(actions.defaultOptions({ ext: SupportedExt.gif, options: { exportExt: SupportedExt.jpg, color: 64 } }))
+  store.dispatch(actions.taskAdd([
+    { ...image1, ext: SupportedExt.gif, posterUrl: 'poster.png' },
+    { ...image2, ext: SupportedExt.gif },
+  ], true))
+  const [animated, still] = store.getState().tasks
+  expect(animated.options).toEqual({ exportExt: SupportedExt.gif, color: 64 })
+  expect(still.options).toEqual({ exportExt: SupportedExt.jpg, quality: 80 })
 })

@@ -6,6 +6,7 @@ import Modal from '../components/Modal'
 import Icon from '../components/Icon'
 import SizeReduce from '../components/SizeReduce'
 import RadioGroup from '../components/RadioGroup'
+import AnimationBadge, { previewUrl } from '../components/AnimationBadge'
 import TargetTypeSelect from '../components/TargetTypeSelect'
 import actions from '../store/actionCreaters'
 import { getActiveTask } from '../store/selectors'
@@ -28,7 +29,7 @@ interface IAloneProps {
 interface IAloneDispatchProps {
   onClose(): void
   onOptionsChange(id: string, options: IOptimizeOptions): void
-  onExportChange(id: string, ext: SupportedExt): void
+  onExportChange(id: string, ext: SupportedExt, firstFrameOnly?: boolean): void
 }
 
 const enum ImageStage {
@@ -90,10 +91,10 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
     })
   }
 
-  handleExtChange = (ext: SupportedExt) => {
+  handleExtChange = (ext: SupportedExt, firstFrameOnly?: boolean) => {
     const { task, onExportChange } = this.props
     if (task) {
-      onExportChange(task.id, ext)
+      onExportChange(task.id, ext, firstFrameOnly)
     }
   }
 
@@ -114,6 +115,8 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
         <SizeReduce task={task} />
         <div className="paper alone-options">
           <TargetTypeSelect
+            animated={!!image.posterUrl}
+            firstFrameOnly={options.firstFrameOnly}
             sourceExt={image.ext}
             targetExt={exportExt}
             onChange={this.handleExtChange}
@@ -153,11 +156,14 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
     return (
       <Modal className="alone-modal" visible={!!task} onClose={onClose}>
         <ImageViewer
-          src={image && image.url}
-          beforeSrc={task?.image.url}
-          afterSrc={task?.optimized?.url}
+          src={previewUrl(image, task?.previewPaused)}
+          beforeSrc={previewUrl(task?.image, task?.previewPaused)}
+          afterSrc={previewUrl(task?.optimized, task?.previewPaused)}
           compareMode={imageStage === ImageStage.compare}
         />
+        {
+          task && <AnimationBadge task={task} playable={!!image?.posterUrl} />
+        }
         {
           task && this.renderControllers()
         }
@@ -175,7 +181,7 @@ export default connect<IAloneProps, IAloneDispatchProps, Record<string, never>, 
   onOptionsChange(id: string, options: IOptimizeOptions) {
     dispatch(actions.taskUpdateOptions(id, options))
   },
-  onExportChange(id: string, ext: SupportedExt) {
-    dispatch(actions.taskUpdateExport(id, ext))
+  onExportChange(id: string, ext: SupportedExt, firstFrameOnly?: boolean) {
+    dispatch(actions.taskUpdateExport(id, ext, firstFrameOnly))
   },
 }))(Alone)

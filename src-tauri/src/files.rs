@@ -119,7 +119,12 @@ pub fn save_files_tmp(files: &[PathBuf]) -> Vec<ImageFile> {
             continue;
         }
 
+        let poster_url = crate::animation::poster(&content, &ext, &id).unwrap_or_else(|err| {
+            log::warn!("Could not read animation preview for {}: {err}", file.display());
+            None
+        });
         result.push(ImageFile {
+            poster_url,
             id,
             url: dest.to_string_lossy().into_owned(),
             size,
@@ -144,7 +149,9 @@ pub fn reext(filename: &str, ext: &str) -> String {
         Some(cur) if cur == ext || (cur == "jpeg" && ext == "jpg") => filename.to_string(),
         // NB: 'jpeg' deliberately not included — the TS SupportedExt check
         // makes 'photo.jpeg' + png append ('photo.jpeg.png'), not replace
-        Some(cur) if SUPPORTED_EXTS.contains(&cur) => path
+        Some("apng") if ext == "png" => filename.to_string(),
+        Some("avifs") if ext == "avif" => filename.to_string(),
+        Some(cur) if matches!(cur, "apng" | "avifs") || SUPPORTED_EXTS.contains(&cur) => path
             .with_extension(ext)
             .to_string_lossy()
             .into_owned(),

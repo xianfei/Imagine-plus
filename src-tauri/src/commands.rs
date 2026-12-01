@@ -107,7 +107,7 @@ pub fn file_select(app: AppHandle) {
         .file()
         .add_filter(
             "Images",
-            &["jpg", "jpeg", "png", "avif", "webp", "heic", "bmp"],
+            &["jpg", "jpeg", "png", "apng", "gif", "avif", "avifs", "webp", "heic", "bmp"],
         )
         .pick_files(move |paths| {
             if let Some(paths) = paths {
