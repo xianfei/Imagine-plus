@@ -353,7 +353,7 @@ test('set globalOptions', () => {
 
     heic: {
       quality: 80,
-      exportExt: SupportedExt.jpg,
+      exportExt: SupportedExt.heic,
     },
 
     bmp: {

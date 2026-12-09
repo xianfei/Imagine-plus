@@ -6,7 +6,7 @@ import __ from '../../locales'
 import './AnimationBadge.less'
 
 export const previewUrl = (image?: IImageFile, paused?: boolean) => (
-  paused && image?.posterUrl ? image.posterUrl : image?.url
+  paused && image?.posterUrl ? image.posterUrl : image?.previewUrl ?? image?.url
 )
 
 export default function AnimationBadge({ task, playable }: { task: ITaskItem, playable: boolean }) {

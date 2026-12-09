@@ -107,7 +107,7 @@ pub fn file_select(app: AppHandle) {
         .file()
         .add_filter(
             "Images",
-            &["jpg", "jpeg", "png", "apng", "gif", "avif", "avifs", "webp", "heic", "bmp"],
+            &["jpg", "jpeg", "png", "apng", "gif", "avif", "avifs", "webp", "heic", "heif", "bmp"],
         )
         .pick_files(move |paths| {
             if let Some(paths) = paths {
@@ -228,6 +228,11 @@ pub async fn save(app: AppHandle, images: Vec<ImageFile>, save_type: SaveType) {
         SaveType::SaveAs => {
             let Some(image) = images.first().cloned() else { return };
             let default_name = files::reext(&image.original_name, &image.ext);
+            let extensions: &[&str] = if image.ext == "heic" {
+                &["heic", "heif"]
+            } else {
+                &[image.ext.as_str()]
+            };
 
             app.dialog()
                 .file()
@@ -237,7 +242,7 @@ pub async fn save(app: AppHandle, images: Vec<ImageFile>, save_type: SaveType) {
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or(default_name),
                 )
-                .add_filter("Images", &[image.ext.clone().as_str()])
+                .add_filter("Images", extensions)
                 .save_file(move |path| {
                     let Some(path) = path else { return };
                     let Ok(path) = path.into_path() else { return };

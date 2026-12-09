@@ -90,13 +90,13 @@ jobs:
               src-tauri/target/release/*.exe
           - name: macos-aarch64
             artifact: ImaginePlus_macOS_arm64
-            platform: macos-latest
+            platform: xcode-27
             args: '--target aarch64-apple-darwin'
             rust-targets: aarch64-apple-darwin
             bundle-path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
           - name: macos-x64
             artifact: ImaginePlus_macOS_x64
-            platform: macos-latest
+            platform: xcode-27
             args: '--target x86_64-apple-darwin'
             rust-targets: x86_64-apple-darwin
             bundle-path: src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
@@ -112,6 +112,10 @@ jobs:
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Select macOS build toolchain
+        if: runner.os == 'macOS'
+        run: bash .github/scripts/select-macos-xcode.sh
 
       - name: Install system dependencies (Linux)
         if: matrix.platform == 'ubuntu-22.04'
@@ -134,13 +138,17 @@ jobs:
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-          key: ${{ matrix.name }}
+          key: ${{ matrix.name }}${{ env.DEVELOPER_DIR }}
 
       - name: Install dependencies
         run: npm ci
 
       - name: Build bundles
         run: npm run build -- ${{ matrix.args }}
+
+      - name: Verify macOS binary SDK
+        if: runner.os == 'macOS'
+        run: bash .github/scripts/verify-macos-sdk.sh "src-tauri/target/${{ matrix.rust-targets }}/release/imagine-plus"
 
       - uses: actions/upload-artifact@v4
         with:

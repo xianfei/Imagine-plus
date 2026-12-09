@@ -82,6 +82,8 @@ export interface IImageFile {
   size: number
   ext: SupportedExt
   originalName: string
+  /** A displayable copy of the encoded still when the webview cannot render its format. */
+  previewUrl?: string
   /** Static first-frame preview, present for animated files. */
   posterUrl?: string
 
@@ -99,7 +101,7 @@ export interface IOptimizeOptions {
   /** 2~256, for PNG and GIF */
   color?: number
 
-  /** 10~100, for JPEG/WebP/AVIF */
+  /** 10~100, for JPEG/WebP/AVIF/HEIC */
   quality?: number
 
   exportExt?: SupportedExt

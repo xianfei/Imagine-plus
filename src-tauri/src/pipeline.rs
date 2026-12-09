@@ -1,4 +1,5 @@
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 
 use image::RgbaImage;
@@ -24,7 +25,7 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         .export_ext
         .clone()
         .unwrap_or_else(|| image_file.ext.clone());
-    if export_ext == "heic" || export_ext == "bmp" {
+    if export_ext == "bmp" {
         export_ext = "jpg".to_string();
     }
 
@@ -38,6 +39,7 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         dest_path.display()
     );
 
+    let output_preview = (export_ext == "heic").then(|| get_file_path(&optimized_id, "preview.png"));
     let mut dest = ImageFile {
         id: optimized_id,
         url: dest_path.to_string_lossy().into_owned(),
@@ -45,6 +47,7 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         ext: export_ext.clone(),
         original_name: image_file.original_name.clone(),
         source_preview_url: None,
+        preview_url: output_preview.as_ref().map(|p| p.to_string_lossy().into_owned()),
         poster_url: None,
     };
 
@@ -56,6 +59,10 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
 
     // content-addressed cache hit: same input + options already encoded
     if let Ok(meta) = fs::metadata(&dest_path) {
+        if let Some(path) = output_preview.as_ref().filter(|p| !p.is_file()) {
+            let encoded = fs::read(&dest_path).map_err(|e| e.to_string())?;
+            crate::heic::write_preview(&encoded, path).map_err(|e| e.to_string())?;
+        }
         dest.size = meta.len();
         let poster = crate::animation::poster_path(&dest.id);
         if poster.is_file() {
@@ -101,14 +108,32 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         } else {
             &source_bytes
         };
-        let meta = if keep_metadata { metadata::extract(bytes) } else { Meta::default() };
-        let rgba = image::load_from_memory(bytes).map_err(|e| e.to_string())?.into_rgba8();
-        encode_still(rgba, &export_ext, options, &meta)?
+        let meta = if keep_metadata || export_ext == "heic" {
+            metadata::extract(bytes)
+        } else {
+            Meta::default()
+        };
+        let mut decoded = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+        if export_ext == "heic" {
+            // HEIF stores upright pixels. Apply the source orientation even when stripping EXIF.
+            if let Some(orientation) = meta.exif.as_deref()
+                .and_then(image::metadata::Orientation::from_exif_chunk)
+            {
+                decoded.apply_orientation(orientation);
+            }
+        }
+        let meta = if keep_metadata { meta } else { Meta::default() };
+        encode_still(decoded.into_rgba8(), &export_ext, options, &meta)?
     };
 
     dest.poster_url =
         crate::animation::poster(&encoded, &export_ext, &dest.id).map_err(|e| e.to_string())?;
-    fs::write(&dest_path, &encoded).map_err(|e| e.to_string())?;
+    if let Some(path) = &output_preview {
+        crate::heic::write_preview(&encoded, path).map_err(|e| e.to_string())?;
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(tmpdir()).map_err(|e| e.to_string())?;
+    temp.write_all(&encoded).map_err(|e| e.to_string())?;
+    temp.persist(&dest_path).map_err(|e| e.to_string())?;
     dest.size = encoded.len() as u64;
 
     Ok(dest)
@@ -129,6 +154,7 @@ pub(crate) fn encode_still(
     let progressive = options.progressive.unwrap_or(true);
 
     let encoded = match export_ext {
+        "heic" => crate::heic::encode(rgba, options.quality.unwrap_or(80), meta)?,
         "gif" => crate::animation::encode_still_gif(rgba, options.color.unwrap_or(256))
             .map_err(|e| e.to_string())?,
         "jpg" => {
@@ -285,6 +311,7 @@ mod tests {
             ext: ext.to_string(),
             original_name: format!("/tmp/test-source.{ext}"),
             source_preview_url: None,
+            preview_url: None,
             poster_url: None,
         }
     }
@@ -425,6 +452,7 @@ mod tests {
             ext: "jpg".into(),
             original_name: src_path.clone(),
             source_preview_url: None,
+            preview_url: None,
             poster_url: None,
         };
 
@@ -442,6 +470,79 @@ mod tests {
                 t.elapsed(),
                 out.size
             );
+        }
+    }
+
+    #[test]
+    fn heic_export_saves_pixels_and_caches_the_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut pixels = test_image(130, 86);
+        for (x, _, pixel) in pixels.enumerate_pixels_mut() {
+            if x < 60 {
+                pixel[3] = 0;
+            }
+        }
+        let png = dir.path().join("source.png");
+        pixels.save(&png).unwrap();
+        fs::create_dir_all(tmpdir()).unwrap();
+        let src = files::save_files_tmp(&[png]).pop().unwrap();
+        let options = OptimizeOptions {
+            export_ext: Some("heic".into()),
+            resize: Some(resize_opts("SCALE", 50)),
+            quality: Some(85),
+            ..Default::default()
+        };
+        let out = optimize(&src, &options).unwrap();
+        let path = dir.path().join("saved.HEIF");
+        files::save_file(&out, &path).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert_eq!(bytes.len() as u64, out.size);
+        assert_eq!(files::save_files_tmp(&[path]).pop().unwrap().ext, "heic");
+        assert!(out.poster_url.is_none());
+        let decoded = heifer::decode_rgba8(&bytes, &Default::default()).unwrap();
+        assert_eq!((decoded.width, decoded.height), (65, 43));
+        assert!(decoded.data[3] < 5);
+        assert!(decoded.data[60 * 4 + 3] > 250);
+        let preview = out.preview_url.as_ref().unwrap();
+        assert_eq!(image::open(preview).unwrap().into_rgba8().into_raw(), decoded.data);
+        fs::remove_file(preview).unwrap();
+        assert_eq!(optimize(&src, &options).unwrap().preview_url, out.preview_url);
+        assert!(PathBuf::from(preview).is_file());
+
+        let low = optimize(&src, &OptimizeOptions { quality: Some(30), ..options }).unwrap();
+        assert!(low.size < out.size);
+    }
+
+    #[test]
+    fn heic_orients_pixels_even_when_metadata_is_stripped() {
+        // Little-endian TIFF with one IFD0 entry: Orientation = 6 (90° clockwise).
+        let exif = b"II\x2a\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00";
+        let meta = Meta {
+            exif: Some(img_parts::Bytes::from_static(exif)),
+            ..Default::default()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rotated.jpg");
+        let jpeg = codecs::encode_jpeg(&test_image(48, 32), 90, false).unwrap();
+        fs::write(&path, metadata::embed(jpeg, &meta)).unwrap();
+        fs::create_dir_all(tmpdir()).unwrap();
+        let src = files::save_files_tmp(&[path]).pop().unwrap();
+        for keep in [true, false] {
+            let options = OptimizeOptions {
+                export_ext: Some("heic".into()),
+                keep_metadata: Some(keep),
+                ..Default::default()
+            };
+            let out = optimize(&src, &options).unwrap();
+            let bytes = fs::read(out.url).unwrap();
+            let info = heifer::read_info(&bytes).unwrap();
+            assert_eq!((info.width, info.height), (32, 48));
+            let metadata = heifer::read_metadata(&bytes).unwrap();
+            assert_eq!(metadata.exif.is_some(), keep);
+            if keep {
+                let orientation = image::metadata::Orientation::from_exif_chunk(&metadata.exif.unwrap());
+                assert_eq!(orientation, Some(image::metadata::Orientation::NoTransforms));
+            }
         }
     }
 
@@ -469,22 +570,28 @@ mod tests {
             ext: "heic".into(),
             original_name: "/tmp/test.heic".into(),
             source_preview_url: None,
+            preview_url: None,
             poster_url: None,
         };
 
         let options = OptimizeOptions {
             quality: Some(80),
-            ..Default::default() // no exportExt: heic remaps to jpg
+            ..Default::default() // keep HEIC by default
         };
 
         let out = optimize(&src, &options).expect("heic optimize");
-        assert_eq!(out.ext, "jpg");
+        assert_eq!(out.ext, "heic");
         assert!(out.size > 0);
         assert!(
             out.source_preview_url.is_some(),
             "heic must expose a preview intermediate"
         );
         assert!(PathBuf::from(out.source_preview_url.unwrap()).exists());
+        // Read the re-encoded file with an independent HEVC decoder.
+        let dir = tempfile::tempdir().unwrap();
+        let decoded = dir.path().join("from-heic.png");
+        native_decode::decode_to_png(std::path::Path::new(&out.url), &decoded).unwrap();
+        assert_eq!(image::image_dimensions(decoded).unwrap(), (320, 240));
     }
 }
 
@@ -514,7 +621,7 @@ mod animation_tests {
             fs::remove_file(source).unwrap();
             assert_eq!(input.ext, ext);
             assert!(PathBuf::from(input.poster_url.as_ref().unwrap()).is_file());
-            for still_format in ["png", "gif", "webp", "jpg", "avif"] {
+            for still_format in ["png", "gif", "webp", "jpg", "avif", "heic"] {
                 let still = optimize(
                     &input,
                     &OptimizeOptions {
@@ -531,7 +638,7 @@ mod animation_tests {
                     continue;
                 }
                 // The APNG has a separate yellow poster; the first displayed animation frame is red.
-                let first = image::open(&still.url).unwrap().into_rgba8();
+                let first = image::open(still.preview_url.as_ref().unwrap_or(&still.url)).unwrap().into_rgba8();
                 assert!(first.get_pixel(2, 2)[0] > 220 && first.get_pixel(2, 2)[1] < 30);
                 if still_format == "gif" {
                     let bytes = fs::read(still.url).unwrap();

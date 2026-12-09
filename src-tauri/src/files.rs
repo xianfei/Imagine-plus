@@ -131,6 +131,7 @@ pub fn save_files_tmp(files: &[PathBuf]) -> Vec<ImageFile> {
             ext,
             original_name: path_str.into_owned(),
             source_preview_url: None,
+            preview_url: None,
         });
     }
 
@@ -149,9 +150,10 @@ pub fn reext(filename: &str, ext: &str) -> String {
         Some(cur) if cur == ext || (cur == "jpeg" && ext == "jpg") => filename.to_string(),
         // NB: 'jpeg' deliberately not included — the TS SupportedExt check
         // makes 'photo.jpeg' + png append ('photo.jpeg.png'), not replace
+        Some("heif") if ext == "heic" => filename.to_string(),
         Some("apng") if ext == "png" => filename.to_string(),
         Some("avifs") if ext == "avif" => filename.to_string(),
-        Some(cur) if matches!(cur, "apng" | "avifs") || SUPPORTED_EXTS.contains(&cur) => path
+        Some(cur) if matches!(cur, "apng" | "avifs" | "heif") || SUPPORTED_EXTS.contains(&cur) => path
             .with_extension(ext)
             .to_string_lossy()
             .into_owned(),
@@ -182,6 +184,8 @@ mod tests {
 
     #[test]
     fn reext_matches_ts_behavior() {
+        assert_eq!(reext("a/photo.HEIF", "heic"), "a/photo.HEIF");
+        assert_eq!(reext("a/photo.heif", "png"), "a/photo.png");
         assert_eq!(reext("a/photo.jpg", "jpg"), "a/photo.jpg");
         assert_eq!(reext("a/photo.JPG", "jpg"), "a/photo.JPG");
         assert_eq!(reext("a/photo.jpeg", "jpg"), "a/photo.jpeg");

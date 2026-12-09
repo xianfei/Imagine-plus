@@ -31,10 +31,6 @@ class TargetTypeSelect extends PureComponent<ITargetTypeSelectProps, Empty> {
     const { className } = this.props
     let { targetExt } = this.props
 
-    if (targetExt === SupportedExt.heic) {
-      targetExt = SupportedExt.jpg
-    }
-
     if (targetExt === SupportedExt.bmp) {
       targetExt = SupportedExt.jpg
     }
@@ -52,6 +48,7 @@ class TargetTypeSelect extends PureComponent<ITargetTypeSelectProps, Empty> {
         <option value={SupportedExt.jpg}>To JPG</option>
         <option value={SupportedExt.webp}>To WebP</option>
         <option value={SupportedExt.avif}>To AVIF</option>
+        <option value={SupportedExt.heic}>To HEIC</option>
         {this.props.animated && (
           <optgroup label={__('first_frame_only')}>
             {[SupportedExt.png, SupportedExt.webp, SupportedExt.gif, SupportedExt.avif].map((ext) => (

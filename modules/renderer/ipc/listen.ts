@@ -10,7 +10,7 @@ import * as apis from '../apis'
 import __ from '../../locales'
 import { confirmAnimationLoss, imagineAPI } from '../../bridge/web'
 
-export default function listenIpc() {
+export default async function listenIpc() {
   if (!imagineAPI) {
     // eslint-disable-next-line no-console
     console.warn('window.imagineAPI is missing')
@@ -48,7 +48,8 @@ export default function listenIpc() {
     apis.fileSaveAll(type)
   })
 
-  imagineAPI.ipcListen(IpcChannel.FILE_SELECTED, async (data: IImageFile[]) => {
+  // READY drains files queued by the OS. Register the native listener before that drain.
+  await imagineAPI.ipcListen(IpcChannel.FILE_SELECTED, async (data: IImageFile[]) => {
     const { tasks, globals } = store.getState()
     const existingIds = new Set(tasks.map((task) => task.id))
     const affected = data.filter((image) => !existingIds.has(image.id) && defaultDropsAnimation(image, globals.defaultOptions))

@@ -28,6 +28,7 @@ function normalizeImage(image: IImageFile): IImageFile {
   return {
     ...image,
     url: image.url ? convertFileSrc(image.url) : image.url,
+    previewUrl: image.previewUrl ? convertFileSrc(image.previewUrl) : undefined,
     posterUrl: image.posterUrl ? convertFileSrc(image.posterUrl) : undefined,
     sourcePreviewUrl: image.sourcePreviewUrl
       ? convertFileSrc(image.sourcePreviewUrl)
@@ -160,24 +161,24 @@ export function createTauriAPI(): ImagineAPI {
       return undefined as never
     },
 
-    ipcListen(channel: string, listener: (payload: never) => void) {
+    async ipcListen(channel: string, listener: (payload: never) => void) {
       switch (channel) {
         case IpcChannel.FILE_SELECTED:
-          listen<IImageFile[]>('FILE_SELECTED', (event) => {
+          await listen<IImageFile[]>('FILE_SELECTED', (event) => {
             listener(event.payload.map(normalizeImage) as never)
           })
           break
         case IpcChannel.SAVE:
-          listen('SAVE', (event) => listener(event.payload as never))
+          await listen('SAVE', (event) => listener(event.payload as never))
           break
         case IpcChannel.SAVED:
-          listen('SAVED', (event) => listener(event.payload as never))
+          await listen('SAVED', (event) => listener(event.payload as never))
           break
         case IpcChannel.APP_UPDATE:
           updateListeners.push(listener as UpdateListener)
           break
         case IpcChannel.BUSY_CHANGE:
-          listen('BUSY_CHANGE', (event) => listener(event.payload as never))
+          await listen('BUSY_CHANGE', (event) => listener(event.payload as never))
           break
         default:
           logger.warn(`unhandled ipcListen channel: ${channel}`)

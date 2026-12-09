@@ -33,6 +33,7 @@ export const createOptimizeOptions = (ext: SupportedExt) => {
   switch (ext) {
     case SupportedExt.jpg:
     case SupportedExt.webp:
+    case SupportedExt.heic:
       Object.assign(optimizeOptions, {
         quality: 80,
       })
@@ -48,13 +49,6 @@ export const createOptimizeOptions = (ext: SupportedExt) => {
     case SupportedExt.png:
       Object.assign(optimizeOptions, {
         color: 128,
-      })
-      break
-
-    case SupportedExt.heic:
-      Object.assign(optimizeOptions, {
-        exportExt: SupportedExt.jpg,
-        quality: 80,
       })
       break
 

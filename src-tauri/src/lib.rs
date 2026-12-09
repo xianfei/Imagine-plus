@@ -3,6 +3,9 @@ mod codecs;
 mod commands;
 mod config_store;
 mod files;
+mod heic;
+#[cfg(target_os = "macos")]
+mod macos_titlebar;
 mod menu;
 mod metadata;
 mod native_decode;
@@ -83,9 +86,10 @@ pub fn run() {
             {
                 win_builder = win_builder
                     .title_bar_style(tauri::TitleBarStyle::Overlay)
-                    .hidden_title(true)
-                    // vertically centers the 12px buttons in the 50px bar
-                    .traffic_light_position(tauri::LogicalPosition::new(15.0, 27.0));
+                    .hidden_title(true);
+                if let Some(position) = macos_titlebar::traffic_light_position() {
+                    win_builder = win_builder.traffic_light_position(position);
+                }
             }
 
             // Windows: no titleBarOverlay equivalent — frameless window

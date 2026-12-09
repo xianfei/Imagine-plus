@@ -13,11 +13,11 @@ import { getSettings } from './store/storage'
 const { language } = getSettings()
 setupLocales(language && language !== 'auto' ? language : navigator.language)
 
-bridgeReady.then(() => {
+bridgeReady.then(async () => {
   const runner = new JobRunner()
   runner.watch(store)
   subscribe(store)
-  listenIpc()
+  await listenIpc()
 
   imagineAPI?.ipcSend(IpcChannel.READY, null)
 

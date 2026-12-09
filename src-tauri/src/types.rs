@@ -16,6 +16,8 @@ pub struct ImageFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_preview_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub poster_url: Option<String>,
 }
 

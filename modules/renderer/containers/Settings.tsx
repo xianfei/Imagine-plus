@@ -38,6 +38,7 @@ const OUTPUT_EXTS: { ext: SupportedExt, label: string }[] = [
   { ext: SupportedExt.webp, label: 'WebP' },
   { ext: SupportedExt.gif, label: 'GIF' },
   { ext: SupportedExt.avif, label: 'AVIF' },
+  { ext: SupportedExt.heic, label: 'HEIC' },
 ]
 
 const LANGUAGES: { code: string, label: string }[] = [

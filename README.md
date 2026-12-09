@@ -16,12 +16,13 @@ What's changed in this fork:
 | to JPG | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | to PNG | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | to WebP | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| to HEIC | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | to AVIF | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | to GIF | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 GIF, APNG (`.png` or `.apng`), animated WebP and animated AVIF (`.avif` or
 `.avifs`) can be compressed, resized and converted between all four formats.
-The animation badge switches playback on or off for previews. JPEG and the first-frame export
+The animation badge switches playback on or off for previews. JPEG, HEIC and the first-frame export
 options show a warning that the remaining frames will be discarded.
 
 Settings can also store quality by input/output format pair (color count for
@@ -59,7 +60,7 @@ is Rust (`src-tauri/`) and image processing runs on a statically linked
 Rust codec stack — mozjpeg for JPEG (the same encoder sharp used),
 libimagequant palette quantization for PNG, libwebp for WebP, ravif
 (rav1e) for still AVIF and libavif/libaom for AVIF sequences (CMake 3.22+ required
-at build time), macOS ImageIO for still HEIC/AVIF decode with a webview
+at build time), Heifer for still HEIC encoding and output previews, macOS ImageIO for still HEIC/AVIF decode with a webview
 libheif fallback elsewhere, and fast_image_resize for SIMD Lanczos3
 resizing. EXIF/ICC metadata is preserved via img-parts. The native codecs
 are bundled into the app.
