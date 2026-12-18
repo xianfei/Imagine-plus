@@ -47,8 +47,8 @@ test('optimize JobRunner', async () => {
 
   store.dispatch(actions.taskAdd(images))
 
-  // for debounce
-  await sleep(100)
+  // for debounce (100ms) with headroom for busy CI runners
+  await sleep(150)
 
   state = store.getState()
 
@@ -69,8 +69,8 @@ test('optimize JobRunner', async () => {
     color: 8,
   }))
 
-  // for debounce
-  await sleep(100)
+  // for debounce (100ms) with headroom for busy CI runners
+  await sleep(150)
 
   state = store.getState()
   expect(state.tasks[0].status).toBe(TaskStatus.PROCESSING)

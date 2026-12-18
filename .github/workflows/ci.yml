@@ -70,7 +70,7 @@ jobs:
       - name: Debug build
         run: cargo build --manifest-path src-tauri/Cargo.toml
 
-  # installable bundles for every push, downloadable from the run's
+  # installable Tauri bundles for every push, downloadable from the run's
   # Artifacts section — no local toolchain needed to try a build
   bundle:
     strategy:
@@ -80,6 +80,7 @@ jobs:
           - name: windows-x64
             artifact: ImaginePlus_Windows_x64
             platform: windows-latest
+            arch: x64
             args: ''
             rust-targets: ''
             # the bare exe is the portable (no-install) build: assets are
@@ -88,21 +89,24 @@ jobs:
               src-tauri/target/release/bundle/nsis/*.exe
               src-tauri/target/release/bundle/msi/*.msi
               src-tauri/target/release/*.exe
-          - name: macos-aarch64
-            artifact: ImaginePlus_macOS_arm64
+          - name: macos-aarch64-tauri
+            artifact: ImaginePlus_macOS_arm64-tauri
             platform: xcode-27
+            arch: arm64
             args: '--target aarch64-apple-darwin'
             rust-targets: aarch64-apple-darwin
-            bundle-path: src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg
-          - name: macos-x64
-            artifact: ImaginePlus_macOS_x64
+            bundle-path: dist-ci/*.dmg
+          - name: macos-x64-tauri
+            artifact: ImaginePlus_macOS_x64-tauri
             platform: xcode-27
+            arch: x64
             args: '--target x86_64-apple-darwin'
             rust-targets: x86_64-apple-darwin
-            bundle-path: src-tauri/target/x86_64-apple-darwin/release/bundle/dmg/*.dmg
+            bundle-path: dist-ci/*.dmg
           - name: linux-x64
             artifact: ImaginePlus_Linux_x64
             platform: ubuntu-22.04
+            arch: x64
             args: ''
             rust-targets: ''
             bundle-path: |
@@ -146,12 +150,75 @@ jobs:
       - name: Build bundles
         run: npm run build -- ${{ matrix.args }}
 
-      - name: Verify macOS binary SDK
+      - name: Verify and stage macOS Tauri DMG
         if: runner.os == 'macOS'
-        run: bash .github/scripts/verify-macos-sdk.sh "src-tauri/target/${{ matrix.rust-targets }}/release/imagine-plus"
+        run: |
+          set -euo pipefail
+          bash .github/scripts/verify-macos-sdk.sh "src-tauri/target/${{ matrix.rust-targets }}/release/imagine-plus"
+          version=$(jq -er .version src-tauri/tauri.conf.json)
+          mkdir -p dist-ci
+          mv "src-tauri/target/${{ matrix.rust-targets }}/release/bundle/dmg/"*.dmg \
+            "dist-ci/ImaginePlus_macOS_${version}_${{ matrix.arch }}-tauri.dmg"
 
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.bundle-path }}
+          if-no-files-found: error
+
+  # native macOS SwiftUI (Liquid Glass, macOS 26+) bundles for every push
+  bundle-macos-swiftui:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macos-aarch64-swiftui
+            artifact: ImaginePlus_macOS_arm64-swiftui
+            arch: arm64
+            rust-target: aarch64-apple-darwin
+          - name: macos-x64-swiftui
+            artifact: ImaginePlus_macOS_x64-swiftui
+            arch: x64
+            rust-target: x86_64-apple-darwin
+
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select macOS build toolchain
+        run: bash .github/scripts/select-macos-xcode.sh
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-target }}
+
+      - uses: ilammy/setup-nasm@v1
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.name }}${{ env.DEVELOPER_DIR }}
+
+      - name: Build and verify SwiftUI DMG
+        env:
+          RUST_TARGET: ${{ matrix.rust-target }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          version=$(jq -er .version src-tauri/tauri.conf.json)
+          dmg="dist-ci/ImaginePlus_macOS_${version}_${ARCH}-swiftui.dmg"
+          APP_BUNDLE_NAME="ImaginePlus.app" \
+          APP_VERSION="$version" \
+          RUST_TARGET="$RUST_TARGET" \
+          OUTPUT_DMG="$dmg" \
+            bash macos/build-app.sh release
+
+          bin="macos/.build/ImaginePlus.app/Contents/MacOS/ImagineMac"
+          bash .github/scripts/verify-macos-sdk.sh "$bin"
+          lipo "$bin" -verify_arch "${ARCH/x64/x86_64}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist-ci/*.dmg
           if-no-files-found: error

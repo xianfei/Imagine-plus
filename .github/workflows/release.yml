@@ -166,9 +166,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: arm64, target: aarch64-apple-darwin }
-          - { arch: x64, target: x86_64-apple-darwin }
+          - { edition: tauri,   arch: arm64, target: aarch64-apple-darwin }
+          - { edition: tauri,   arch: x64,   target: x86_64-apple-darwin }
+          - { edition: swiftui, arch: arm64, target: aarch64-apple-darwin }
+          - { edition: swiftui, arch: x64,   target: x86_64-apple-darwin }
     env:
+      EDITION: ${{ matrix.edition }}
       TARGET: ${{ matrix.target }}
       ARCH: ${{ matrix.arch }}
       SIGN_IDENTITY: 'Developer ID Application: Xianfei Wang (JGGC753WWP)'
@@ -179,6 +182,7 @@ jobs:
       - name: Select macOS build toolchain
         run: bash .github/scripts/select-macos-xcode.sh
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: matrix.edition == 'tauri'
         with:
           node-version: 20
 
@@ -189,9 +193,16 @@ jobs:
           rustup default stable
           rustup target add "$TARGET"
           command -v nasm || brew install nasm
-          npm ci
-          npm run build -- --target "$TARGET" --no-bundle
-          bash .github/scripts/verify-macos-sdk.sh "src-tauri/target/$TARGET/release/imagine-plus"
+          if [[ "$EDITION" == "tauri" ]]; then
+            npm ci
+            npm run build -- --target "$TARGET" --no-bundle
+            bash .github/scripts/verify-macos-sdk.sh "src-tauri/target/$TARGET/release/imagine-plus"
+          else
+            BUILD_MODE=compile RUST_TARGET="$TARGET" bash macos/build-app.sh release
+            swift_arch="${ARCH/x64/x86_64}"
+            bin="$(cd macos && swift build -c release --triple "${swift_arch}-apple-macosx" --show-bin-path)/ImagineMac"
+            bash .github/scripts/verify-macos-sdk.sh "$bin"
+          fi
 
       - name: Import Developer ID into a temporary keychain
         env:
@@ -225,12 +236,24 @@ jobs:
           set -euo pipefail
           version=$(jq -er .version src-tauri/tauri.conf.json)
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then version="${GITHUB_REF_NAME#v}"; fi
-          config=$(jq -nc --arg id "$SIGN_IDENTITY" '{bundle:{macOS:{signingIdentity:$id,hardenedRuntime:true}}}')
-          npm run tauri -- bundle --target "$TARGET" --bundles dmg --config "$config"
-          bundle="src-tauri/target/$TARGET/release/bundle"
           mkdir -p dist-release
-          dmg="dist-release/ImaginePlus_macOS_${version}_${ARCH}.dmg"
-          mv "$bundle"/dmg/*.dmg "$dmg"
+          dmg="dist-release/ImaginePlus_macOS_${version}_${ARCH}-${EDITION}.dmg"
+
+          if [[ "$EDITION" == "tauri" ]]; then
+            config=$(jq -nc --arg id "$SIGN_IDENTITY" '{bundle:{macOS:{signingIdentity:$id,hardenedRuntime:true}}}')
+            npm run tauri -- bundle --target "$TARGET" --bundles dmg --config "$config"
+            bundle="src-tauri/target/$TARGET/release/bundle"
+            mv "$bundle"/dmg/*.dmg "$dmg"
+          else
+            BUILD_MODE=bundle \
+            APP_BUNDLE_NAME="ImaginePlus.app" \
+            APP_VERSION="$version" \
+            RUST_TARGET="$TARGET" \
+            SIGN_IDENTITY="$SIGN_IDENTITY" \
+            OUTPUT_DMG="$dmg" \
+              bash macos/build-app.sh release
+          fi
+
           codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "JGGC753WWP"' "$dmg"
           echo "DMG_FILE=$dmg" >> "$GITHUB_ENV"
 
@@ -269,7 +292,7 @@ jobs:
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: notarized-macos-${{ matrix.arch }}
+          name: notarized-macos-${{ matrix.arch }}-${{ matrix.edition }}
           path: ${{ env.DMG_FILE }}
           if-no-files-found: error
           compression-level: 0
@@ -291,4 +314,7 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           gh release upload "$TAG" -R "$GITHUB_REPOSITORY" --clobber \
-            "packages/ImaginePlus_macOS_${TAG#v}_arm64.dmg" "packages/ImaginePlus_macOS_${TAG#v}_x64.dmg"
+            "packages/ImaginePlus_macOS_${TAG#v}_arm64-tauri.dmg" \
+            "packages/ImaginePlus_macOS_${TAG#v}_x64-tauri.dmg" \
+            "packages/ImaginePlus_macOS_${TAG#v}_arm64-swiftui.dmg" \
+            "packages/ImaginePlus_macOS_${TAG#v}_x64-swiftui.dmg"

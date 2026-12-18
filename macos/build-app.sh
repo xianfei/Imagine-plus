@@ -3,15 +3,41 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 MACOS_DIR="$ROOT_DIR/macos"
-PROFILE="${1:-debug}" # Swift build profile: debug or release
+
+PROFILE="${1:-debug}"                       # Swift build profile: debug or release
+BUILD_MODE="${BUILD_MODE:-all}"             # all | compile | bundle
 # Always compile the Rust codec engine in release mode so image optimization
 # runs at full native speed (opt-level=3 + LTO + SIMD), even during UI debug builds.
 RUST_PROFILE="${RUST_PROFILE:-release}"
+RUST_TARGET="${RUST_TARGET:-}"              # e.g. aarch64-apple-darwin or x86_64-apple-darwin
+APP_BUNDLE_NAME="${APP_BUNDLE_NAME:-Imagine+.app}"
+SIGN_IDENTITY="${SIGN_IDENTITY:-}"          # empty = ad-hoc sign (-)
+OUTPUT_DMG="${OUTPUT_DMG:-}"                # optional path to write a compressed .dmg
 
+if [[ -z "${APP_VERSION:-}" ]]; then
+  if command -v jq >/dev/null 2>&1; then
+    APP_VERSION="$(jq -er .version "$ROOT_DIR/src-tauri/tauri.conf.json")"
+  else
+    APP_VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$ROOT_DIR/src-tauri/tauri.conf.json")"
+  fi
+fi
+
+CARGO_ARGS=(--manifest-path "$ROOT_DIR/src-tauri/Cargo.toml" -p imagine-ffi)
 if [[ "$RUST_PROFILE" == "release" ]]; then
-  CARGO_FLAG="--release"
+  CARGO_ARGS+=(--release)
+fi
+
+SWIFT_TRIPLE=""
+if [[ -n "$RUST_TARGET" ]]; then
+  CARGO_ARGS+=(--target "$RUST_TARGET")
+  case "$RUST_TARGET" in
+    aarch64-apple-darwin) SWIFT_TRIPLE="arm64-apple-macosx" ;;
+    x86_64-apple-darwin)  SWIFT_TRIPLE="x86_64-apple-macosx" ;;
+    *) echo "Unsupported RUST_TARGET: $RUST_TARGET" >&2; exit 1 ;;
+  esac
+  RUST_LIB="$ROOT_DIR/src-tauri/target/$RUST_TARGET/$RUST_PROFILE/libimagine_ffi.a"
 else
-  CARGO_FLAG=""
+  RUST_LIB="$ROOT_DIR/src-tauri/target/$RUST_PROFILE/libimagine_ffi.a"
 fi
 
 if [[ "$PROFILE" == "release" ]]; then
@@ -20,27 +46,48 @@ else
   SWIFT_CONFIG="debug"
 fi
 
-echo "==> [1/3] Building Rust FFI library ($RUST_PROFILE)..."
-cargo build --manifest-path "$ROOT_DIR/src-tauri/Cargo.toml" -p imagine-ffi $CARGO_FLAG
+SDK_VER="$(xcrun --sdk macosx --show-sdk-version)"
+SWIFT_ARGS=(-c "$SWIFT_CONFIG")
+if [[ -n "$SWIFT_TRIPLE" ]]; then
+  SWIFT_ARGS+=(--triple "$SWIFT_TRIPLE")
+fi
 
-mkdir -p "$MACOS_DIR/Libs"
-ln -sf "$ROOT_DIR/src-tauri/target/$RUST_PROFILE/libimagine_ffi.a" "$MACOS_DIR/Libs/libimagine_ffi.a"
+if [[ "$BUILD_MODE" == "all" || "$BUILD_MODE" == "compile" ]]; then
+  echo "==> [1/3] Building Rust FFI library ($RUST_PROFILE${RUST_TARGET:+ / $RUST_TARGET})..."
+  if [[ -n "${CI:-}" || -n "$RUST_TARGET" ]]; then
+    MACOSX_DEPLOYMENT_TARGET=26.0 cargo build "${CARGO_ARGS[@]}"
+  else
+    cargo build "${CARGO_ARGS[@]}"
+  fi
 
-echo "==> [2/3] Building SwiftUI macOS app ($SWIFT_CONFIG)..."
-cd "$MACOS_DIR"
-swift build -c "$SWIFT_CONFIG"
+  mkdir -p "$MACOS_DIR/Libs"
+  ln -sf "$RUST_LIB" "$MACOS_DIR/Libs/libimagine_ffi.a"
 
-BIN_PATH="$(swift build -c "$SWIFT_CONFIG" --show-bin-path)/ImagineMac"
-APP_BUNDLE="$MACOS_DIR/.build/Imagine+.app"
+  echo "==> [2/3] Building SwiftUI macOS app ($SWIFT_CONFIG${SWIFT_TRIPLE:+ / $SWIFT_TRIPLE}, SDK $SDK_VER)..."
+  (
+    cd "$MACOS_DIR"
+    swift build "${SWIFT_ARGS[@]}" \
+      -Xlinker -platform_version -Xlinker macos -Xlinker 26.0 -Xlinker "$SDK_VER"
+  )
+fi
 
-echo "==> [3/3] Assembling $APP_BUNDLE..."
+BIN_PATH="$(cd "$MACOS_DIR" && swift build "${SWIFT_ARGS[@]}" --show-bin-path)/ImagineMac"
+
+if [[ "$BUILD_MODE" == "compile" ]]; then
+  echo "==> Compiled binary: $BIN_PATH"
+  exit 0
+fi
+
+APP_BUNDLE="$MACOS_DIR/.build/$APP_BUNDLE_NAME"
+
+echo "==> [3/3] Assembling $APP_BUNDLE (v$APP_VERSION)..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/ImagineMac"
 cp "$ROOT_DIR/src-tauri/icons/icon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
-cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
+cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -54,17 +101,19 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.imagine.plus.macos</string>
+    <string>com.meowtec.imagine.plus</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Imagine+</string>
+    <string>ImaginePlus</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.12.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${APP_VERSION}</string>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.graphics-design</string>
     <key>LSMinimumSystemVersion</key>
     <string>26.0</string>
     <key>NSHighResolutionCapable</key>
@@ -75,7 +124,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
             <key>CFBundleTypeName</key>
             <string>Image</string>
             <key>CFBundleTypeRole</key>
-            <string>Viewer</string>
+            <string>Editor</string>
             <key>LSItemContentTypes</key>
             <array>
                 <string>public.png</string>
@@ -93,7 +142,30 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+if [[ -n "$SIGN_IDENTITY" ]]; then
+  codesign --force --deep --options runtime --timestamp --sign "$SIGN_IDENTITY" "$APP_BUNDLE"
+else
+  codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+fi
+
+if [[ -n "$OUTPUT_DMG" ]]; then
+  echo "==> Packaging DMG -> $OUTPUT_DMG..."
+  mkdir -p "$(dirname "$OUTPUT_DMG")"
+  rm -f "$OUTPUT_DMG"
+  STAGE_DIR="$(mktemp -d)"
+  trap 'rm -rf "$STAGE_DIR"' EXIT
+  cp -R "$APP_BUNDLE" "$STAGE_DIR/"
+  ln -s /Applications "$STAGE_DIR/Applications"
+  hdiutil create \
+    -volname "ImaginePlus" \
+    -srcfolder "$STAGE_DIR" \
+    -ov \
+    -format UDZO \
+    "$OUTPUT_DMG"
+  if [[ -n "$SIGN_IDENTITY" ]]; then
+    codesign --force --timestamp --sign "$SIGN_IDENTITY" "$OUTPUT_DMG"
+  fi
+fi
 
 echo "==> Done! Launch with:"
 echo "    open \"$APP_BUNDLE\""
