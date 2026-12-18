@@ -1,0 +1,4 @@
+module CImagineFFI {
+    header "imagine_ffi.h"
+    export *
+}

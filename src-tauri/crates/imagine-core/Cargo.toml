@@ -1,0 +1,30 @@
+[package]
+name = "imagine-core"
+version = "0.12.0"
+description = "Core image optimization and conversion engine for Imagine+"
+authors = ["meowtec <bertonzh@gmail.com>", "xianfei <xianfei@bupt.cn>"]
+license = "ISC"
+edition = "2021"
+
+[dependencies]
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+md-5 = "0.10"
+hex = "0.4"
+infer = "0.16"
+tempfile = "3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
+gif = { version = "0.14", default-features = false, features = ["std"] }
+webpx = { version = "0.4.1", default-features = false, features = ["std", "encode", "animation", "icc"] }
+mozjpeg = "0.10.13"
+fast_image_resize = "6.0.0"
+scopeguard = "1"
+libavif-sys = { version = "0.18", default-features = false, features = ["codec-aom"] }
+ravif = "0.13.0"
+rgb = "0.8.53"
+img-parts = "0.4.0"
+png = "0.18.1"
+qcms = "0.3.0"
+imagequant = "4.4.1"
+heifer = { version = "1.3.0", default-features = false, features = ["encoder"] }

@@ -2113,7 +2113,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "imagine-plus"
+name = "imagine-core"
 version = "0.12.0"
 dependencies = [
  "fast_image_resize",
@@ -2128,13 +2128,34 @@ dependencies = [
  "log",
  "md-5",
  "mozjpeg",
- "objc2",
- "objc2-app-kit",
  "png 0.18.1",
  "qcms",
  "ravif",
  "rgb",
  "scopeguard",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "webpx",
+]
+
+[[package]]
+name = "imagine-ffi"
+version = "0.12.0"
+dependencies = [
+ "imagine-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "imagine-plus"
+version = "0.12.0"
+dependencies = [
+ "imagine-core",
+ "log",
+ "objc2",
+ "objc2-app-kit",
  "serde",
  "serde_json",
  "tauri",
@@ -2143,8 +2164,6 @@ dependencies = [
  "tauri-plugin-log",
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
- "tempfile",
- "webpx",
 ]
 
 [[package]]

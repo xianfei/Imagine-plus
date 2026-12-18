@@ -1,16 +1,9 @@
-mod animation;
-mod codecs;
 mod commands;
-mod config_store;
-mod files;
-mod heic;
 #[cfg(target_os = "macos")]
 mod macos_titlebar;
 mod menu;
-mod metadata;
-mod native_decode;
-mod pipeline;
-mod types;
+
+pub(crate) use imagine_core::{config_store, files, pipeline, types};
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;

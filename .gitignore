@@ -5,4 +5,5 @@ dist
 node_modules
 npm-debug*
 .DS_Store
-.DS_Store
+macos/.build
+macos/Libs
