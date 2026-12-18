@@ -4,7 +4,7 @@ default-members = [".", "crates/imagine-core", "crates/imagine-ffi"]
 
 [package]
 name = "imagine-plus"
-version = "0.12.0"
+version = "0.13.0"
 description = "PNG/JPEG/WebP/AVIF image optimization app"
 authors = ["meowtec <bertonzh@gmail.com>", "xianfei <xianfei@bupt.cn>"]
 license = "ISC"

@@ -1,6 +1,6 @@
 [package]
 name = "imagine-ffi"
-version = "0.12.0"
+version = "0.13.0"
 description = "C ABI bridge for imagine-core (used by native macOS SwiftUI client)"
 authors = ["meowtec <bertonzh@gmail.com>", "xianfei <xianfei@bupt.cn>"]
 license = "ISC"

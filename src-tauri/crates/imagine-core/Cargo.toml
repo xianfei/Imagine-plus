@@ -1,6 +1,6 @@
 [package]
 name = "imagine-core"
-version = "0.12.0"
+version = "0.13.0"
 description = "Core image optimization and conversion engine for Imagine+"
 authors = ["meowtec <bertonzh@gmail.com>", "xianfei <xianfei@bupt.cn>"]
 license = "ISC"
