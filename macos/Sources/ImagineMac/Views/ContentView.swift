@@ -5,7 +5,9 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showResizePopover: Bool = false
+    @State private var gridScrollOffset: CGFloat = 0
 
     private var l10n: L10n { store.l10n }
 
@@ -43,6 +45,7 @@ struct ContentView: View {
 
             if let compareTask {
                 CompareSheetView(task: compareTask)
+                    .id(compareTask.id)
                     .transition(.opacity)
             }
 
@@ -86,10 +89,7 @@ struct ContentView: View {
         .toolbar {
             toolbarContent
         }
-        .toolbarBackgroundVisibility(
-            store.tasks.isEmpty || store.activeCompareTask != nil ? .hidden : .automatic,
-            for: .windowToolbar
-        )
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         .background(MainWindowCloseBehaviorObserver())
         .sheet(isPresented: $store.isUpdateSheetPresented) {
             if let update = store.availableUpdate {
@@ -159,100 +159,121 @@ struct ContentView: View {
                 .help(l10n.settings)
             }
         } else {
-            ToolbarItemGroup(placement: .navigation) {
-                Button {
-                    store.openFilesPanel()
-                } label: {
-                    Label(l10n.addImages, systemImage: "plus")
-                }
-                .help(l10n.addFiles)
+            mainLeadingToolbar
+            ToolbarSpacer(.flexible)
+            mainTrailingToolbar
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var mainLeadingToolbar: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button {
+                store.openFilesPanel()
+            } label: {
+                Label(l10n.addImages, systemImage: "plus")
             }
+            .help(l10n.addFiles)
+        }
 
-            ToolbarItem(placement: .navigation) {
-                HStack(spacing: 6) {
-                    Text("Imagine+")
-                        .font(.system(size: 13.5, weight: .semibold))
+        ToolbarItem(placement: .navigation) {
+            HStack(spacing: 6) {
+                Text("Imagine+")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .fixedSize()
 
-                    if let update = store.availableUpdate {
-                        UpdateIndicatorButton(update: update, l10n: l10n) {
-                            store.isUpdateSheetPresented = true
-                        }
+                if let update = store.availableUpdate {
+                    UpdateIndicatorButton(update: update, l10n: l10n) {
+                        store.isUpdateSheetPresented = true
                     }
                 }
-                .padding(.leading, 4)
             }
-            .sharedBackgroundVisibility(.hidden)
+            .padding(.leading, 4)
+        }
+        .sharedBackgroundVisibility(.hidden)
 
-            ToolbarSpacer(.flexible)
-
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showResizePopover.toggle()
-                } label: {
-                    Label(
-                        l10n.resize,
-                        systemImage: store.resizeOptions.enabled
-                            ? "arrow.up.left.and.arrow.down.right.circle.fill"
-                            : "arrow.up.left.and.arrow.down.right"
-                    )
-                }
-                .popover(isPresented: $showResizePopover, arrowEdge: .bottom) {
-                    ResizePopoverView(isPresented: $showResizePopover)
-                }
-                .help(l10n.resize)
-            }
-
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-
-            ToolbarItem(placement: .primaryAction) {
-                ToolbarDropdownMenu(
-                    systemImage: "trash",
-                    isDisabled: store.tasks.isEmpty,
-                    helpText: l10n.clearAll,
-                    items: [
-                        .init(l10n.clearAll, isDisabled: store.tasks.isEmpty) {
-                            store.clearAllTasks()
-                        },
-                        .init(l10n.clearIncreased, isDisabled: store.increasedCount == 0) {
-                            store.clearIncreasedTasks()
-                        },
-                    ]
+        if store.isProcessingTasks {
+            ToolbarItem(placement: .navigation) {
+                BatchProgressPill(
+                    completed: store.completedCount,
+                    total: store.tasks.count,
+                    progress: store.optimizationProgress,
+                    label: l10n.processingProgress
                 )
             }
             .sharedBackgroundVisibility(.hidden)
+        }
+    }
 
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-
-            ToolbarItem(placement: .primaryAction) {
-                ToolbarDropdownMenu(
-                    systemImage: "square.and.arrow.down",
-                    isDisabled: store.savableTasks.isEmpty,
-                    helpText: l10n.saveAll,
-                    items: [
-                        .init(l10n.saveOverwrite) {
-                            store.saveTasks(store.savableTasks, type: .over)
-                        },
-                        .init(l10n.saveNewName) {
-                            store.saveTasks(store.savableTasks, type: .newName)
-                        },
-                        .init(l10n.saveNewDir) {
-                            store.saveTasks(store.savableTasks, type: .newDir)
-                        },
-                    ]
+    @ToolbarContentBuilder
+    private var mainTrailingToolbar: some ToolbarContent {
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                showResizePopover.toggle()
+            } label: {
+                Label(
+                    l10n.resize,
+                    systemImage: store.resizeOptions.enabled
+                        ? "arrow.up.left.and.arrow.down.right.circle.fill"
+                        : "arrow.up.left.and.arrow.down.right"
                 )
             }
-            .sharedBackgroundVisibility(.hidden)
-
-            ToolbarSpacer(.fixed, placement: .primaryAction)
-
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    openSettings()
-                } label: {
-                    Label(l10n.settings, systemImage: "gearshape")
-                }
-                .help(l10n.settings)
+            .popover(isPresented: $showResizePopover, arrowEdge: .bottom) {
+                ResizePopoverView(isPresented: $showResizePopover)
             }
+            .help(l10n.resize)
+        }
+
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+
+        ToolbarItem(placement: .primaryAction) {
+            ToolbarDropdownMenu(
+                systemImage: "trash",
+                isDisabled: store.tasks.isEmpty,
+                helpText: l10n.clearAll,
+                items: [
+                    .init(l10n.clearAll, isDisabled: store.tasks.isEmpty) {
+                        store.clearAllTasks()
+                    },
+                    .init(l10n.clearIncreased, isDisabled: store.increasedCount == 0) {
+                        store.clearIncreasedTasks()
+                    },
+                ]
+            )
+        }
+        .sharedBackgroundVisibility(.hidden)
+
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+
+        ToolbarItem(placement: .primaryAction) {
+            ToolbarDropdownMenu(
+                systemImage: "square.and.arrow.down",
+                isDisabled: store.savableTasks.isEmpty,
+                helpText: l10n.saveAll,
+                items: [
+                    .init(l10n.saveOverwrite) {
+                        store.saveTasks(store.savableTasks, type: .over)
+                    },
+                    .init(l10n.saveNewName) {
+                        store.saveTasks(store.savableTasks, type: .newName)
+                    },
+                    .init(l10n.saveNewDir) {
+                        store.saveTasks(store.savableTasks, type: .newDir)
+                    },
+                ]
+            )
+        }
+        .sharedBackgroundVisibility(.hidden)
+
+        ToolbarSpacer(.fixed, placement: .primaryAction)
+
+        ToolbarItem(placement: .primaryAction) {
+            Button {
+                openSettings()
+            } label: {
+                Label(l10n.settings, systemImage: "gearshape")
+            }
+            .help(l10n.settings)
         }
     }
 
@@ -327,7 +348,9 @@ struct ContentView: View {
     // MARK: - Responsive Card Grid
 
     private var taskGridCanvas: some View {
-        ScrollView {
+        let fadeProgress = min(max(gridScrollOffset / 28.0, 0), 1)
+
+        return ScrollView {
             LazyVGrid(columns: gridColumns, spacing: 18) {
                 ForEach(store.tasks) { task in
                     TaskCardView(task: task)
@@ -337,47 +360,117 @@ struct ContentView: View {
             .padding(.top, 16)
             .padding(.bottom, store.preferences.showOutputTotal ? 92 : 28)
         }
-        .scrollEdgeEffectStyle(.soft, for: .top)
-        .scrollEdgeEffectHidden(false, for: .top)
+        .scrollEdgeEffectHidden(true, for: .top)
+        .onScrollGeometryChange(for: CGFloat.self) { geo in
+            geo.contentOffset.y + geo.contentInsets.top
+        } action: { _, newOffset in
+            gridScrollOffset = max(0, newOffset)
+        }
+        .onChange(of: store.tasks.isEmpty) { _, isEmpty in
+            if isEmpty { gridScrollOffset = 0 }
+        }
+        .overlay(alignment: .top) {
+            topScrollBlurMask
+                .opacity(fadeProgress)
+                .ignoresSafeArea(edges: .top)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// Progressive feathered blur + subtle atmospheric fade behind the top toolbar
+    /// (mimicking Finder's airy soft scroll edge dissolve without washing out content).
+    private var topScrollBlurMask: some View {
+        let washColor = colorScheme == .dark
+            ? Color(red: 0.08, green: 0.09, blue: 0.13)
+            : Color(red: 0.95, green: 0.96, blue: 0.99)
+
+        return ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .mask {
+                    LinearGradient(
+                        stops: [
+                            .init(color: .black.opacity(0.92), location: 0.0),
+                            .init(color: .black.opacity(0.78), location: 0.45),
+                            .init(color: .black.opacity(0.38), location: 0.72),
+                            .init(color: .black.opacity(0.08), location: 0.90),
+                            .init(color: .clear, location: 1.0),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                }
+
+            LinearGradient(
+                stops: [
+                    .init(color: washColor.opacity(0.28), location: 0.0),
+                    .init(color: washColor.opacity(0.12), location: 0.50),
+                    .init(color: washColor.opacity(0.0), location: 1.0),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .frame(height: 78)
     }
 
     // MARK: - Floating Liquid Glass Summary Pill
 
     private var floatingSummaryBar: some View {
-        HStack(spacing: 10) {
-            Label("\(store.tasks.count) \(l10n.filesLabel)", systemImage: "photo.stack")
-                .font(.system(size: 12, weight: .semibold))
+        VStack(spacing: 6) {
+            HStack(spacing: 10) {
+                if store.isProcessingTasks {
+                    HStack(spacing: 6) {
+                        ProgressRingView(progress: store.optimizationProgress, size: 14, lineWidth: 2.2)
+                        Text("\(l10n.processingProgress) \(store.completedCount)/\(store.tasks.count)")
+                            .font(.system(size: 12, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                    }
+                } else {
+                    Label("\(store.tasks.count) \(l10n.filesLabel)", systemImage: "photo.stack")
+                        .font(.system(size: 12, weight: .semibold))
+                }
 
-            Divider().frame(height: 16)
+                Divider().frame(height: 16)
 
-            HStack(spacing: 5) {
-                Text(formatByteCount(store.totalOriginalSize))
-                    .foregroundStyle(.secondary)
-                Image(systemName: "arrow.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(.tertiary)
-                Text(formatByteCount(store.totalOptimizedSize))
-                    .fontWeight(.semibold)
+                HStack(spacing: 5) {
+                    Text(formatByteCount(store.totalOriginalSize))
+                        .foregroundStyle(.secondary)
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                    Text(formatByteCount(store.totalOptimizedSize))
+                        .fontWeight(.semibold)
+                }
+                .font(.system(size: 12, design: .rounded))
+
+                let saved = store.totalSavedBytes
+                let pct = Int((store.totalSavingsRatio * 100).rounded())
+                Text(
+                    saved >= 0
+                        ? "\(l10n.savedTotal) \(formatByteCount(UInt64(saved))) (-\(pct)%)"
+                        : "+\(formatByteCount(UInt64(-saved))) (+\(abs(pct))%)"
+                )
+                .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                .foregroundStyle(saved >= 0 ? .green : .orange)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 3)
+                .background((saved >= 0 ? Color.green : Color.orange).opacity(0.15), in: Capsule())
             }
-            .font(.system(size: 12, design: .rounded))
 
-            let saved = store.totalSavedBytes
-            let pct = Int((store.totalSavingsRatio * 100).rounded())
-            Text(
-                saved >= 0
-                    ? "\(l10n.savedTotal) \(formatByteCount(UInt64(saved))) (-\(pct)%)"
-                    : "+\(formatByteCount(UInt64(-saved))) (+\(abs(pct))%)"
-            )
-            .font(.system(size: 11.5, weight: .bold, design: .rounded))
-            .foregroundStyle(saved >= 0 ? .green : .orange)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 3)
-            .background((saved >= 0 ? Color.green : Color.orange).opacity(0.15), in: Capsule())
+            if store.isProcessingTasks {
+                ProgressView(value: store.optimizationProgress, total: 1.0)
+                    .progressViewStyle(.linear)
+                    .controlSize(.mini)
+                    .tint(.accentColor)
+                    .frame(maxWidth: 340)
+            }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 10)
-        .glassEffect(.regular, in: .capsule)
+        .padding(.vertical, store.isProcessingTasks ? 9 : 10)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: store.isProcessingTasks ? 20 : 24, style: .continuous))
         .shadow(color: .black.opacity(0.14), radius: 18, y: 8)
+        .animation(.easeInOut(duration: 0.2), value: store.isProcessingTasks)
     }
 
     // MARK: - Drag Overlay & Busy HUD
@@ -560,6 +653,54 @@ private struct ToolbarDropdownMenu: View {
                 in: anchorView
             )
         }
+    }
+}
+
+/// Circular progress ring matching the original Imagine+ toolbar indicator.
+private struct ProgressRingView: View {
+    let progress: Double
+    var size: CGFloat = 15
+    var lineWidth: CGFloat = 2.2
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.primary.opacity(0.14), lineWidth: lineWidth)
+            Circle()
+                .trim(from: 0, to: CGFloat(min(max(progress, 0), 1)))
+                .stroke(
+                    Color.accentColor,
+                    style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
+                )
+                .rotationEffect(.degrees(-90))
+                .animation(.easeOut(duration: 0.2), value: progress)
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// Compact toolbar pill showing live batch progress (`completed / total`).
+private struct BatchProgressPill: View {
+    let completed: Int
+    let total: Int
+    let progress: Double
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressRingView(progress: progress, size: 14, lineWidth: 2.2)
+            Text("\(completed)/\(total)")
+                .font(.system(size: 11.5, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(Color.primary.opacity(0.06), in: Capsule())
+        .fixedSize()
+        .help("\(label) \(completed)/\(total)")
     }
 }
 

@@ -3,7 +3,8 @@ import ImageIO
 import SwiftUI
 
 /// Decoded frame sequence from ImageIO (`CGImageSource`), supporting still images
-/// (including native HEIC/AVIF/WebP/PNG/JPEG/BMP) AND animated GIF/APNG/WebP/AVIF.
+/// (including native HEIC/AVIF/WebP/PNG/JPEG/BMP with EXIF orientation applied)
+/// AND animated GIF/APNG/WebP/AVIF.
 struct DecodedImageSequence: @unchecked Sendable {
     let frames: [NSImage]
     let durations: [TimeInterval]
@@ -20,12 +21,12 @@ struct DecodedImageSequence: @unchecked Sendable {
         let count = CGImageSourceGetCount(source)
         guard count > 0 else { return nil }
 
-        // Determine pixel size from first frame properties
+        // Determine true EXIF-oriented pixel size from first frame properties
         var pixelSize = CGSize.zero
         if let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
-            let w = (props[kCGImagePropertyPixelWidth] as? CGFloat) ?? 0
-            let h = (props[kCGImagePropertyPixelHeight] as? CGFloat) ?? 0
-            let orientation = (props[kCGImagePropertyOrientation] as? UInt32) ?? 1
+            let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue ?? 0
+            let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue ?? 0
+            let orientation = (props[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value ?? 1
             if orientation >= 5 && orientation <= 8 {
                 pixelSize = CGSize(width: h, height: w)
             } else {
@@ -33,23 +34,25 @@ struct DecodedImageSequence: @unchecked Sendable {
             }
         }
 
-        // Fast path for single-frame images with optional thumbnail downsampling
+        // Fast path for single-frame images: always apply EXIF transform via thumbnail API
+        // (and downsample smoothly if maxPixelDimension is specified)
         if count == 1 {
-            let cgImage: CGImage?
-            if let maxDim = maxPixelDimension {
-                let opts: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: maxDim,
-                    kCGImageSourceShouldCacheImmediately: true,
-                ]
-                cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary)
-            } else {
-                let opts: [CFString: Any] = [
-                    kCGImageSourceShouldCacheImmediately: true,
-                ]
-                cgImage = CGImageSourceCreateImageAtIndex(source, 0, opts as CFDictionary)
-            }
+            let targetMax: Int = {
+                if let maxDim = maxPixelDimension {
+                    return maxDim
+                }
+                let naturalMax = Int(max(pixelSize.width, pixelSize.height))
+                return naturalMax > 0 ? min(naturalMax, 4096) : 4096
+            }()
+
+            let opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: targetMax,
+                kCGImageSourceShouldCacheImmediately: true,
+            ]
+            let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
             guard let cgImage else { return nil }
             let size = pixelSize.width > 0 ? pixelSize : CGSize(width: cgImage.width, height: cgImage.height)
             let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
@@ -111,6 +114,39 @@ struct DecodedImageSequence: @unchecked Sendable {
     }
 }
 
+/// Separate bounded thumbnail queue and high-priority viewer queue so decoding
+/// hundreds of grid thumbnails never starves Swift's cooperative pool or the
+/// interactive comparison viewer.
+private enum ImageDecodeExecutor {
+    private static let thumbnailQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "com.imagine.plus.thumbnail-decode"
+        q.qualityOfService = .utility
+        q.maxConcurrentOperationCount = 3
+        return q
+    }()
+
+    private static let viewerQueue = DispatchQueue(
+        label: "com.imagine.plus.viewer-decode",
+        qos: .userInteractive,
+        attributes: .concurrent
+    )
+
+    static func decode(url: URL, maxPixelDimension: Int?, highPriority: Bool) async -> DecodedImageSequence? {
+        await withCheckedContinuation { continuation in
+            if highPriority {
+                viewerQueue.async {
+                    continuation.resume(returning: DecodedImageSequence.load(url: url, maxPixelDimension: maxPixelDimension))
+                }
+            } else {
+                thumbnailQueue.addOperation {
+                    continuation.resume(returning: DecodedImageSequence.load(url: url, maxPixelDimension: maxPixelDimension))
+                }
+            }
+        }
+    }
+}
+
 /// Thread-safe in-memory thumbnail & image sequence cache so scrolling
 /// `LazyVGrid` never re-decodes images from disk on cell reuse.
 final class ImageSequenceCache: @unchecked Sendable {
@@ -142,24 +178,38 @@ final class ImageSequenceCache: @unchecked Sendable {
         let approxBytes = sequence.frames.reduce(0) { acc, img in
             acc + Int(img.size.width * img.size.height * 4)
         }
-        cache.setObject(Box(sequence), forKey: key(url: url, maxPixelDimension: maxPixelDimension), cost: max(approxBytes, 1024))
+        cache.setObject(
+            Box(sequence),
+            forKey: key(url: url, maxPixelDimension: maxPixelDimension),
+            cost: max(approxBytes, 1024)
+        )
     }
 }
 
-/// Native SwiftUI image renderer that loads via ImageIO off the main thread,
+/// Native SwiftUI image renderer that loads via ImageIO on dedicated queues,
 /// caches decoded thumbnails in memory, and supports animated GIF/APNG/WebP/AVIF.
 struct NativeImageView: View {
     let url: URL
     var paused: Bool = false
     var maxPixelDimension: Int? = nil
+    var highPriority: Bool = false
     var contentMode: ContentMode = .fit
     var onLoadedSize: ((CGSize) -> Void)? = nil
 
     @State private var sequence: DecodedImageSequence?
+    @State private var loadedURL: URL?
+    @State private var loadFailed: Bool = false
     @State private var frameIndex: Int = 0
 
     private var resolvedSequence: DecodedImageSequence? {
-        sequence ?? ImageSequenceCache.shared.get(url: url, maxPixelDimension: maxPixelDimension)
+        if loadedURL == url, let sequence {
+            return sequence
+        }
+        if let cached = ImageSequenceCache.shared.get(url: url, maxPixelDimension: maxPixelDimension) {
+            return cached
+        }
+        // Keep previous frame visible while re-encoding same viewer slot (avoids flicker)
+        return sequence
     }
 
     var body: some View {
@@ -170,6 +220,11 @@ struct NativeImageView: View {
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: contentMode)
+            } else if loadFailed {
+                Image(systemName: "photo.badge.exclamationmark")
+                    .font(.system(size: 24))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ProgressView()
                     .controlSize(.small)
@@ -178,21 +233,33 @@ struct NativeImageView: View {
         }
         .task(id: url) {
             frameIndex = 0
+            loadFailed = false
+
             if let cached = ImageSequenceCache.shared.get(url: url, maxPixelDimension: maxPixelDimension) {
                 sequence = cached
+                loadedURL = url
                 onLoadedSize?(cached.pixelSize)
                 return
             }
+
             let targetURL = url
             let maxDim = maxPixelDimension
-            let loaded = await Task.detached(priority: .userInitiated) {
-                DecodedImageSequence.load(url: targetURL, maxPixelDimension: maxDim)
-            }.value
+            let loaded = await ImageDecodeExecutor.decode(
+                url: targetURL,
+                maxPixelDimension: maxDim,
+                highPriority: highPriority
+            )
             guard !Task.isCancelled else { return }
+
             if let loaded {
-                ImageSequenceCache.shared.set(loaded, url: targetURL, maxPixelDimension: maxDim)
+                if !highPriority {
+                    ImageSequenceCache.shared.set(loaded, url: targetURL, maxPixelDimension: maxDim)
+                }
                 sequence = loaded
+                loadedURL = targetURL
                 onLoadedSize?(loaded.pixelSize)
+            } else {
+                loadFailed = true
             }
         }
         .task(id: PlaybackKey(url: url, paused: paused, frameCount: resolvedSequence?.frames.count ?? 0)) {

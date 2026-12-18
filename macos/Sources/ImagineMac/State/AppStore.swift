@@ -92,6 +92,19 @@ final class AppStore {
         tasks.filter { $0.status == .done || $0.status == .fail }.count
     }
 
+    var activeTaskCount: Int {
+        tasks.filter { $0.status == .pending || $0.status == .processing }.count
+    }
+
+    var isProcessingTasks: Bool {
+        activeTaskCount > 0
+    }
+
+    var optimizationProgress: Double {
+        guard !tasks.isEmpty else { return 0 }
+        return Double(completedCount) / Double(tasks.count)
+    }
+
     var maxConcurrency: Int {
         if preferences.concurrency > 0 {
             return max(1, preferences.concurrency)
@@ -621,14 +634,49 @@ final class AppStore {
 
     // MARK: - Dock Progress
 
+    @ObservationIgnored private var dockProgressIndicator: NSProgressIndicator?
+
     private func updateDockProgress() {
         let total = tasks.count
-        let active = tasks.contains { $0.status == .pending || $0.status == .processing }
-        if !active || total == 0 {
-            NSApp.dockTile.badgeLabel = nil
+        guard isProcessingTasks, total > 0 else {
+            if dockProgressIndicator != nil {
+                dockProgressIndicator = nil
+                NSApp.dockTile.contentView = nil
+                NSApp.dockTile.badgeLabel = nil
+                NSApp.dockTile.display()
+            }
             return
         }
-        let remaining = total - completedCount
-        NSApp.dockTile.badgeLabel = remaining > 0 ? "\(remaining)" : nil
+
+        if dockProgressIndicator == nil {
+            let tileSize = NSApp.dockTile.size
+            let container = NSView(frame: NSRect(origin: .zero, size: tileSize))
+            let iconView = NSImageView(frame: NSRect(origin: .zero, size: tileSize))
+            iconView.image = NSApp.applicationIconImage
+            container.addSubview(iconView)
+
+            let barHeight: CGFloat = 14
+            let barMargin: CGFloat = 10
+            let bar = NSProgressIndicator(
+                frame: NSRect(
+                    x: barMargin,
+                    y: 12,
+                    width: tileSize.width - barMargin * 2,
+                    height: barHeight
+                )
+            )
+            bar.style = .bar
+            bar.isIndeterminate = false
+            bar.minValue = 0
+            bar.maxValue = 1
+            container.addSubview(bar)
+
+            NSApp.dockTile.contentView = container
+            dockProgressIndicator = bar
+        }
+
+        dockProgressIndicator?.doubleValue = optimizationProgress
+        NSApp.dockTile.badgeLabel = nil
+        NSApp.dockTile.display()
     }
 }

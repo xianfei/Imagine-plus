@@ -52,9 +52,15 @@ struct CompareSheetView: View {
                 .gesture(pinchGesture)
                 .onAppear {
                     viewportSize = geo.size
+                    if !hasAutoFitted {
+                        fitToViewport()
+                    }
                 }
                 .onChange(of: geo.size) { _, newSize in
                     viewportSize = newSize
+                    if !hasAutoFitted {
+                        fitToViewport()
+                    }
                 }
             }
 
@@ -136,6 +142,8 @@ struct CompareSheetView: View {
                 NativeImageView(
                     url: beforeURL,
                     paused: task.previewPaused,
+                    maxPixelDimension: 4096,
+                    highPriority: true,
                     contentMode: .fit,
                     onLoadedSize: handleImageLoaded
                 )
@@ -145,6 +153,8 @@ struct CompareSheetView: View {
                 NativeImageView(
                     url: afterURL,
                     paused: task.previewPaused,
+                    maxPixelDimension: 4096,
+                    highPriority: true,
                     contentMode: .fit,
                     onLoadedSize: handleImageLoaded
                 )
@@ -156,6 +166,8 @@ struct CompareSheetView: View {
                     NativeImageView(
                         url: afterURL,
                         paused: task.previewPaused,
+                        maxPixelDimension: 4096,
+                        highPriority: true,
                         contentMode: .fit,
                         onLoadedSize: handleImageLoaded
                     )
@@ -165,6 +177,8 @@ struct CompareSheetView: View {
                     NativeImageView(
                         url: beforeURL,
                         paused: task.previewPaused,
+                        maxPixelDimension: 4096,
+                        highPriority: true,
                         contentMode: .fit
                     )
                     .frame(width: displayWidth, height: displayHeight)
@@ -173,14 +187,16 @@ struct CompareSheetView: View {
                             .frame(width: displayWidth * splitRatio)
                     }
 
-                    // Draggable divider line + Liquid Glass thumb
-                    compareDivider(width: displayWidth, height: displayHeight)
+                    // Draggable divider line + Liquid Glass thumb (shown once image dimensions are ready)
+                    if imagePixelSize.width > 0 {
+                        compareDivider(width: displayWidth, height: displayHeight)
+                    }
                 }
                 .coordinateSpace(name: "compareImageSpace")
                 .frame(width: displayWidth, height: displayHeight)
             }
 
-            if task.status == .processing {
+            if task.status == .processing || imagePixelSize.width == 0 {
                 ProgressView()
                     .controlSize(.large)
                     .padding(18)
@@ -501,7 +517,6 @@ struct CompareSheetView: View {
     private func handleImageLoaded(_ size: CGSize) {
         imagePixelSize = size
         if !hasAutoFitted {
-            hasAutoFitted = true
             fitToViewport()
         }
     }
@@ -510,6 +525,7 @@ struct CompareSheetView: View {
         guard imagePixelSize.width > 0, imagePixelSize.height > 0,
               viewportSize.width > 120, viewportSize.height > 180
         else { return }
+        hasAutoFitted = true
         let usableW = viewportSize.width - 100
         let usableH = viewportSize.height - 170
         let ratio = min(usableW / imagePixelSize.width, usableH / imagePixelSize.height, 1.0)

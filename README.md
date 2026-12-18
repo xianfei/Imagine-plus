@@ -1,6 +1,14 @@
 # Imagine Plus
 
-![Screenshot](https://github.com/user-attachments/assets/a0ad2640-41bc-48e1-8f7e-95c95886c2b7)
+## Native macOS SwiftUI Edition (macOS 26+)
+
+We now offer a native **SwiftUI** edition on macOS featuring Apple's **Liquid Glass** design language, powered by the same high-performance native Rust codec core (`imagine-core`). It requires **macOS 26 or later**.
+
+![Imagine+ Native macOS SwiftUI Edition](docs/macos-swiftui-preview.webp)
+
+If you are running an earlier version of macOS, prefer the classic interface, or are on Windows/Linux, you can continue using the classic **Tauri 2** edition below.
+
+![Classic Tauri Screenshot](https://github.com/user-attachments/assets/a0ad2640-41bc-48e1-8f7e-95c95886c2b7)
 
 
 What's changed in this fork:
@@ -75,6 +83,12 @@ npm run dev      # tauri dev (requires the Rust toolchain)
 npm run build    # package (bundle in src-tauri/target/release/bundle)
 npm test         # tsc + jest
 cd src-tauri && cargo test   # Rust image pipeline tests
+```
+
+To build the native macOS SwiftUI edition (requires macOS 26+ SDK / Xcode):
+
+```bash
+./macos/build-app.sh release   # builds imagine-ffi + SwiftUI app -> macos/.build/Imagine+.app
 ```
 
 PNG quantization uses

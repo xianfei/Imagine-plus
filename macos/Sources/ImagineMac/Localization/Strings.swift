@@ -63,6 +63,7 @@ struct L10n: Sendable {
     var resizedTag: String { t("RESIZED", "已缩放") }
     var savedTotal: String { t("Saved", "共节省") }
     var filesLabel: String { t("files", "张图片") }
+    var processingProgress: String { t("Processing", "处理中") }
     var generalTab: String { t("General", "通用") }
     var formatsTab: String { t("Compression", "压缩设置") }
     var languageLabel: String { t("Language", "界面语言") }
