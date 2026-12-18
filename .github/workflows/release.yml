@@ -158,6 +158,9 @@ jobs:
 
           gh release upload "$TAG" dist-release/* -R "$REPO" --clobber
 
+  # Builds, signs, notarizes, and verifies BOTH -tauri and -swiftui macOS DMGs
+  # per architecture on one runner (stays within hosted xcode-27 concurrency
+  # limits and reuses the compiled imagine-core Rust artifacts).
   notarize-macos:
     if: github.event_name == 'push' || github.ref == 'refs/heads/master'
     environment: macos-signing
@@ -166,12 +169,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { edition: tauri,   arch: arm64, target: aarch64-apple-darwin }
-          - { edition: tauri,   arch: x64,   target: x86_64-apple-darwin }
-          - { edition: swiftui, arch: arm64, target: aarch64-apple-darwin }
-          - { edition: swiftui, arch: x64,   target: x86_64-apple-darwin }
+          - { arch: arm64, target: aarch64-apple-darwin }
+          - { arch: x64, target: x86_64-apple-darwin }
     env:
-      EDITION: ${{ matrix.edition }}
       TARGET: ${{ matrix.target }}
       ARCH: ${{ matrix.arch }}
       SIGN_IDENTITY: 'Developer ID Application: Xianfei Wang (JGGC753WWP)'
@@ -182,27 +182,27 @@ jobs:
       - name: Select macOS build toolchain
         run: bash .github/scripts/select-macos-xcode.sh
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
-        if: matrix.edition == 'tauri'
         with:
           node-version: 20
 
-      - name: Compile before importing the signing identity
+      - name: Compile Tauri and SwiftUI binaries before importing the signing identity
         run: |
           set -euo pipefail
           rustup update stable --no-self-update
           rustup default stable
           rustup target add "$TARGET"
           command -v nasm || brew install nasm
-          if [[ "$EDITION" == "tauri" ]]; then
-            npm ci
-            npm run build -- --target "$TARGET" --no-bundle
-            bash .github/scripts/verify-macos-sdk.sh "src-tauri/target/$TARGET/release/imagine-plus"
-          else
-            BUILD_MODE=compile RUST_TARGET="$TARGET" bash macos/build-app.sh release
-            swift_arch="${ARCH/x64/x86_64}"
-            bin="$(cd macos && swift build -c release --triple "${swift_arch}-apple-macosx" --show-bin-path)/ImagineMac"
-            bash .github/scripts/verify-macos-sdk.sh "$bin"
-          fi
+          npm ci
+
+          # 1. Tauri binary
+          npm run build -- --target "$TARGET" --no-bundle
+          bash .github/scripts/verify-macos-sdk.sh "src-tauri/target/$TARGET/release/imagine-plus"
+
+          # 2. Native SwiftUI binary (reuses compiled imagine-core artifacts)
+          BUILD_MODE=compile RUST_TARGET="$TARGET" bash macos/build-app.sh release
+          swift_arch="${ARCH/x64/x86_64}"
+          swift_bin="$(cd macos && swift build -c release --triple "${swift_arch}-apple-macosx" --show-bin-path)/ImagineMac"
+          bash .github/scripts/verify-macos-sdk.sh "$swift_bin"
 
       - name: Import Developer ID into a temporary keychain
         env:
@@ -231,31 +231,36 @@ jobs:
           security import "$mac_p12" -k "$keychain" -P "$SIGNING_PASSWORD" -T /usr/bin/codesign
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$unlock" "$keychain" >/dev/null
 
-      - name: Bundle and sign the app and final disk image
+      - name: Bundle and sign both Tauri and SwiftUI disk images
         run: |
           set -euo pipefail
           version=$(jq -er .version src-tauri/tauri.conf.json)
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then version="${GITHUB_REF_NAME#v}"; fi
           mkdir -p dist-release
-          dmg="dist-release/ImaginePlus_macOS_${version}_${ARCH}-${EDITION}.dmg"
 
-          if [[ "$EDITION" == "tauri" ]]; then
-            config=$(jq -nc --arg id "$SIGN_IDENTITY" '{bundle:{macOS:{signingIdentity:$id,hardenedRuntime:true}}}')
-            npm run tauri -- bundle --target "$TARGET" --bundles dmg --config "$config"
-            bundle="src-tauri/target/$TARGET/release/bundle"
-            mv "$bundle"/dmg/*.dmg "$dmg"
-          else
-            BUILD_MODE=bundle \
-            APP_BUNDLE_NAME="ImaginePlus.app" \
-            APP_VERSION="$version" \
-            RUST_TARGET="$TARGET" \
-            SIGN_IDENTITY="$SIGN_IDENTITY" \
-            OUTPUT_DMG="$dmg" \
-              bash macos/build-app.sh release
-          fi
+          # 1. Tauri DMG
+          config=$(jq -nc --arg id "$SIGN_IDENTITY" '{bundle:{macOS:{signingIdentity:$id,hardenedRuntime:true}}}')
+          npm run tauri -- bundle --target "$TARGET" --bundles dmg --config "$config"
+          bundle="src-tauri/target/$TARGET/release/bundle"
+          tauri_dmg="dist-release/ImaginePlus_macOS_${version}_${ARCH}-tauri.dmg"
+          mv "$bundle"/dmg/*.dmg "$tauri_dmg"
+          codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "JGGC753WWP"' "$tauri_dmg"
 
-          codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "JGGC753WWP"' "$dmg"
-          echo "DMG_FILE=$dmg" >> "$GITHUB_ENV"
+          # 2. SwiftUI DMG
+          swiftui_dmg="dist-release/ImaginePlus_macOS_${version}_${ARCH}-swiftui.dmg"
+          BUILD_MODE=bundle \
+          APP_BUNDLE_NAME="ImaginePlus.app" \
+          APP_VERSION="$version" \
+          RUST_TARGET="$TARGET" \
+          SIGN_IDENTITY="$SIGN_IDENTITY" \
+          OUTPUT_DMG="$swiftui_dmg" \
+            bash macos/build-app.sh release
+          codesign --verify --strict -R='anchor apple generic and certificate leaf[subject.OU] = "JGGC753WWP"' "$swiftui_dmg"
+
+          {
+            echo "TAURI_DMG=$tauri_dmg"
+            echo "SWIFTUI_DMG=$swiftui_dmg"
+          } >> "$GITHUB_ENV"
 
       - name: Delete the temporary signing keychain
         if: always()
@@ -263,37 +268,44 @@ jobs:
           keychain="$RUNNER_TEMP/imagine-sign.keychain-db"
           if [[ -f "$keychain" ]]; then security delete-keychain "$keychain"; fi
 
-      - name: Submit the release DMG for Apple notarization
+      - name: Submit both release DMGs for Apple notarization
         env:
           NOTARY_ACCOUNT: ${{ secrets.MAC_NOTARY_ACCOUNT }}
           NOTARY_PASSWORD: ${{ secrets.MAC_NOTARY_PASSWORD }}
         run: |
           set -euo pipefail
-          xcrun notarytool submit "$DMG_FILE" --apple-id "$NOTARY_ACCOUNT" --team-id JGGC753WWP \
-            --password "$NOTARY_PASSWORD" --wait --output-format json > "$RUNNER_TEMP/notary.json"
-          jq '{id,status}' "$RUNNER_TEMP/notary.json"
-          jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json" >/dev/null
+          for dmg in "$TAURI_DMG" "$SWIFTUI_DMG"; do
+            echo "==> Submitting $(basename "$dmg") for notarization..."
+            xcrun notarytool submit "$dmg" --apple-id "$NOTARY_ACCOUNT" --team-id JGGC753WWP \
+              --password "$NOTARY_PASSWORD" --wait --output-format json > "$RUNNER_TEMP/notary.json"
+            jq '{id,status}' "$RUNNER_TEMP/notary.json"
+            jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json" >/dev/null
+          done
 
-      - name: Staple and verify the DMG and its app
+      - name: Staple and verify both DMGs and their apps
         run: |
           set -euo pipefail
-          xcrun stapler staple "$DMG_FILE"
-          xcrun stapler validate "$DMG_FILE"
-          spctl --assess --type open --context context:primary-signature --verbose=2 "$DMG_FILE"
-          mount=$(mktemp -d)
-          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$DMG_FILE"
-          trap 'hdiutil detach "$mount" && rmdir "$mount"' EXIT
-          app="$mount/ImaginePlus.app"
-          codesign --verify --deep --strict --check-notarization \
-            -R='anchor apple generic and certificate leaf[subject.OU] = "JGGC753WWP"' "$app"
-          spctl --assess --type execute --verbose=2 "$app"
-          binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-          lipo "$app/Contents/MacOS/$binary" -verify_arch "${ARCH/x64/x86_64}"
+          for dmg in "$TAURI_DMG" "$SWIFTUI_DMG"; do
+            echo "==> Stapling and verifying $(basename "$dmg")..."
+            xcrun stapler staple "$dmg"
+            xcrun stapler validate "$dmg"
+            spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+            mount=$(mktemp -d)
+            hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$dmg"
+            app="$mount/ImaginePlus.app"
+            codesign --verify --deep --strict --check-notarization \
+              -R='anchor apple generic and certificate leaf[subject.OU] = "JGGC753WWP"' "$app"
+            spctl --assess --type execute --verbose=2 "$app"
+            binary=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
+            lipo "$app/Contents/MacOS/$binary" -verify_arch "${ARCH/x64/x86_64}"
+            hdiutil detach "$mount"
+            rmdir "$mount"
+          done
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: notarized-macos-${{ matrix.arch }}-${{ matrix.edition }}
-          path: ${{ env.DMG_FILE }}
+          name: notarized-macos-${{ matrix.arch }}
+          path: dist-release/*.dmg
           if-no-files-found: error
           compression-level: 0
 

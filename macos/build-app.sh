@@ -54,11 +54,7 @@ fi
 
 if [[ "$BUILD_MODE" == "all" || "$BUILD_MODE" == "compile" ]]; then
   echo "==> [1/3] Building Rust FFI library ($RUST_PROFILE${RUST_TARGET:+ / $RUST_TARGET})..."
-  if [[ -n "${CI:-}" || -n "$RUST_TARGET" ]]; then
-    MACOSX_DEPLOYMENT_TARGET=26.0 cargo build "${CARGO_ARGS[@]}"
-  else
-    cargo build "${CARGO_ARGS[@]}"
-  fi
+  cargo build "${CARGO_ARGS[@]}"
 
   mkdir -p "$MACOS_DIR/Libs"
   ln -sf "$RUST_LIB" "$MACOS_DIR/Libs/libimagine_ffi.a"
