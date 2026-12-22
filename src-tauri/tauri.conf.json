@@ -34,7 +34,7 @@
     "fileAssociations": [
       {
         "ext": ["png", "apng", "gif", "avif", "avifs", "webp", "jpg", "jpeg", "heic", "heif", "pdf"],
-        "contentTypes": ["public.heic", "public.heif", "com.adobe.pdf"],
+        "contentTypes": ["public.heic", "public.heif", "com.adobe.pdf", "public.camera-raw-image"],
         "role": "Editor",
         "description": "Images"
       }

@@ -40,24 +40,50 @@ fn md5_file(path: &Path) -> std::io::Result<String> {
 }
 
 /// Check if an extension + header matches a camera RAW container.
-/// Compiled on all platforms so detection logic is unit-tested everywhere.
-#[cfg(any(target_os = "macos", test))]
+/// Compiled on all platforms so detection logic is type-checked and unit-tested everywhere.
 pub(crate) fn sniff_raw_bytes(ext_lower: &str, header: &[u8]) -> bool {
     if !RAW_EXTS.contains(&ext_lower) || header.len() < 4 {
         return false;
     }
 
-    // TIFF-based RAWs (DNG, CR2, NEF, ARW, PEF, SRW, ORF, RW2)
+    // Standard TIFF & BigTIFF-based RAWs (DNG, CR2, NEF, NRW, ARW, SRF, SR2, PEF, PTX, SRW, 3FR,
+    // FFF, IIQ, MOS, ERF, DCR, KDC, MEF, GPR, RWL, RAW, etc.)
     if header.starts_with(b"II*\0")
         || header.starts_with(b"MM\0*")
-        || header.starts_with(b"IIRO")
-        || header.starts_with(b"IIU\0")
+        || header.starts_with(b"II+\0")
+        || header.starts_with(b"MM\0+")
     {
         return true;
     }
 
+    // Olympus / OM System ORF variants
+    if header.starts_with(b"IIRO")
+        || header.starts_with(b"IIRS")
+        || header.starts_with(b"MMOR")
+    {
+        return true;
+    }
+
+    // Panasonic / Leica RW2, RWL, RAW
+    if header.starts_with(b"IIU\0") {
+        return true;
+    }
+
+    // Phase One IIQ raw-only variant
+    if ext_lower == "iiq" && (header.starts_with(b"IIII") || header.starts_with(b"MMMM")) {
+        return true;
+    }
+
     // Canon CR3 (ISO BMFF `ftypcrx `)
-    if header.len() >= 12 && &header[4..8] == b"ftyp" && &header[8..12] == b"crx " {
+    if has_ftyp_brand(header, b"crx ") {
+        return true;
+    }
+
+    // Canon CRW (CIFF container)
+    if header.len() >= 14
+        && (header.starts_with(b"II") || header.starts_with(b"MM"))
+        && &header[6..14] == b"HEAPCCDR"
+    {
         return true;
     }
 
@@ -66,13 +92,17 @@ pub(crate) fn sniff_raw_bytes(ext_lower: &str, header: &[u8]) -> bool {
         return true;
     }
 
+    // Konica Minolta MRW
+    if header.starts_with(b"\0MRM") {
+        return true;
+    }
+
     false
 }
 
-/// `infer` 0.16 only recognizes the 8-bit `heic` HEIF brand. Apple also
-/// writes 10-bit HEVC images with the `heix` brand, so inspect the ISO BMFF
-/// `ftyp` box ourselves before falling back to the library matchers.
-fn has_heix_brand(bytes: &[u8]) -> bool {
+/// Inspect the ISO BMFF `ftyp` box for a major or compatible 4-byte brand.
+/// Used for Apple 10-bit HEIC (`heix`, unrecognized by `infer` 0.16) and Canon CR3 (`crx `).
+fn has_ftyp_brand(bytes: &[u8], brand: &[u8; 4]) -> bool {
     if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
         return false;
     }
@@ -84,10 +114,10 @@ fn has_heix_brand(bytes: &[u8]) -> bool {
         _ => return false,
     };
 
-    &bytes[8..12] == b"heix"
+    &bytes[8..12] == brand
         || bytes[16..box_end]
             .chunks_exact(4)
-            .any(|brand| brand == b"heix")
+            .any(|b| b == brand)
 }
 
 fn sniff_bytes(bytes: &[u8]) -> Option<String> {
@@ -95,7 +125,7 @@ fn sniff_bytes(bytes: &[u8]) -> Option<String> {
         return Some("pdf".to_string());
     }
 
-    let ext = if has_heix_brand(bytes) {
+    let ext = if has_ftyp_brand(bytes, b"heix") {
         "heic"
     } else {
         match infer::get(bytes)?.extension() {
@@ -122,8 +152,7 @@ fn sniff_ext(path: &Path) -> Option<String> {
         .read_to_end(&mut header)
         .ok()?;
 
-    #[cfg(target_os = "macos")]
-    {
+    if cfg!(target_os = "macos") {
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             let ext_lower = ext.to_lowercase();
             if sniff_raw_bytes(&ext_lower, &header) {
@@ -325,27 +354,77 @@ mod tests {
     fn recognizes_camera_raw_headers_and_rejects_fake_jpeg() {
         use super::sniff_raw_bytes;
 
+        // Standard TIFF & BigTIFF
         assert!(sniff_raw_bytes("dng", b"II*\0\x08\0\0\0"));
+        assert!(sniff_raw_bytes("dng", b"II+\0\x08\0\0\0\0\0\0\0\0\0\0\0"));
         assert!(sniff_raw_bytes("cr2", b"II*\0\x10\0\0\0CR\x02\0"));
         assert!(sniff_raw_bytes("nef", b"MM\0*\0\0\0\x08"));
+        assert!(sniff_raw_bytes("nrw", b"II*\0\x08\0\0\0"));
         assert!(sniff_raw_bytes("arw", b"II*\0\x08\0\0\0"));
+        assert!(sniff_raw_bytes("srf", b"MM\0*\0\0\0\x08"));
+        assert!(sniff_raw_bytes("sr2", b"II*\0\x08\0\0\0"));
+        assert!(sniff_raw_bytes("ptx", b"MM\0*\0\0\0\x08"));
+        assert!(sniff_raw_bytes("3fr", b"II*\0\x08\0\0\0"));
+        assert!(sniff_raw_bytes("fff", b"MM\0*\0\0\0\x08"));
+        assert!(sniff_raw_bytes("mos", b"MM\0*\0\0\0\x08"));
+        assert!(sniff_raw_bytes("erf", b"MM\0*\0\0\0\x08"));
+        assert!(sniff_raw_bytes("dcr", b"MM\0*\0\0\0\x08"));
+        assert!(sniff_raw_bytes("kdc", b"MM\0*\0\0\0\x08"));
+        assert!(sniff_raw_bytes("mef", b"MM\0*\0\0\0\x08"));
+        assert!(sniff_raw_bytes("gpr", b"II*\0\x08\0\0\0"));
+
+        // Olympus / OM System ORF variants
         assert!(sniff_raw_bytes("orf", b"IIRO\x08\0\0\0"));
+        assert!(sniff_raw_bytes("orf", b"IIRS\x08\0\0\0"));
+        assert!(sniff_raw_bytes("orf", b"MMOR\0\0\0\x08"));
+
+        // Panasonic / Leica RW2, RWL, RAW
         assert!(sniff_raw_bytes("rw2", b"IIU\0\x18\0\0\0"));
-        assert!(sniff_raw_bytes("cr3", b"\0\0\0\x18ftypcrx \0\0\0\x01"));
+        assert!(sniff_raw_bytes("rwl", b"IIU\0\x18\0\0\0"));
+        assert!(sniff_raw_bytes("rwl", b"II*\0\x08\0\0\0"));
+        assert!(sniff_raw_bytes("raw", b"IIU\0\x18\0\0\0"));
+        assert!(sniff_raw_bytes("raw", b"II*\0\x08\0\0\0"));
+
+        // Phase One IIQ (both TIFF-wrapped and raw-only header)
+        assert!(sniff_raw_bytes("iiq", b"II*\0\x08\0\0\0"));
+        assert!(sniff_raw_bytes("iiq", b"IIIICwaR\x01\0\0\0"));
+
+        // Canon CR3 (major brand and compatible brand)
+        assert!(sniff_raw_bytes("cr3", b"\0\0\0\x18ftypcrx \0\0\0\x01isomcrx "));
+        assert!(sniff_raw_bytes("cr3", b"\0\0\0\x18ftypisom\0\0\0\x01isomcrx "));
+
+        // Canon CRW (CIFF)
+        assert!(sniff_raw_bytes("crw", b"II\x1a\0\0\0HEAPCCDR"));
+
+        // Fujifilm RAF
         assert!(sniff_raw_bytes("raf", b"FUJIFILMCCD-RAW 0201"));
+
+        // Konica Minolta MRW
+        assert!(sniff_raw_bytes("mrw", b"\0MRM\0\0\0\0"));
 
         // Plain JPEG disguised with a RAW extension must be rejected
         assert!(!sniff_raw_bytes("arw", b"\xff\xd8\xff\xe0\0\x10JFIF"));
         // Unsupported extension even with TIFF header must be rejected
         assert!(!sniff_raw_bytes("tiff", b"II*\0\x08\0\0\0"));
+        // Phase One raw-only magic must be rejected for non-IIQ extensions
+        assert!(!sniff_raw_bytes("arw", b"IIIICwaR\x01\0\0\0"));
     }
 
     #[test]
     fn reext_matches_ts_behavior() {
         assert_eq!(reext("a/photo.ARW", "jpg"), "a/photo.jpg");
         assert_eq!(reext("a/photo.CR3", "avif"), "a/photo.avif");
+        assert_eq!(reext("a/photo.CRW", "jpg"), "a/photo.jpg");
         assert_eq!(reext("a/photo.DNG", "jpg"), "a/photo.jpg");
         assert_eq!(reext("a/photo.NEF", "webp"), "a/photo.webp");
+        assert_eq!(reext("a/photo.NRW", "jpg"), "a/photo.jpg");
+        assert_eq!(reext("a/photo.SRF", "jpg"), "a/photo.jpg");
+        assert_eq!(reext("a/photo.RWL", "jpg"), "a/photo.jpg");
+        assert_eq!(reext("a/photo.RAW", "jpg"), "a/photo.jpg");
+        assert_eq!(reext("a/photo.3FR", "png"), "a/photo.png");
+        assert_eq!(reext("a/photo.IIQ", "jpg"), "a/photo.jpg");
+        assert_eq!(reext("a/photo.MRW", "jpg"), "a/photo.jpg");
+        assert_eq!(reext("a/photo.GPR", "jpg"), "a/photo.jpg");
         assert_eq!(reext("a/photo.HEIF", "heic"), "a/photo.HEIF");
         assert_eq!(reext("a/photo.heif", "png"), "a/photo.png");
         assert_eq!(reext("a/photo.jpg", "jpg"), "a/photo.jpg");

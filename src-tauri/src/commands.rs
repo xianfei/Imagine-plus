@@ -103,26 +103,20 @@ pub fn file_add(app: AppHandle, files: Vec<String>) {
 pub fn file_select(app: AppHandle) {
     let handle = app.clone();
 
-    #[cfg(target_os = "macos")]
-    let (filter_label, extensions): (&str, &[&str]) = (
-        "Images, PDF & RAW",
-        &[
-            "jpg", "jpeg", "png", "apng", "gif", "avif", "avifs", "webp", "heic", "heif", "bmp",
-            "pdf", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw",
-        ],
-    );
-    #[cfg(not(target_os = "macos"))]
-    let (filter_label, extensions): (&str, &[&str]) = (
-        "Images & PDF",
-        &[
-            "jpg", "jpeg", "png", "apng", "gif", "avif", "avifs", "webp", "heic", "heif", "bmp",
-            "pdf",
-        ],
-    );
+    let mut extensions: Vec<&str> = vec![
+        "jpg", "jpeg", "png", "apng", "gif", "avif", "avifs", "webp", "heic", "heif", "bmp",
+        "pdf",
+    ];
+    let filter_label = if cfg!(target_os = "macos") {
+        extensions.extend_from_slice(crate::types::RAW_EXTS);
+        "Images, PDF & RAW"
+    } else {
+        "Images & PDF"
+    };
 
     app.dialog()
         .file()
-        .add_filter(filter_label, extensions)
+        .add_filter(filter_label, &extensions)
         .pick_files(move |paths| {
             if let Some(paths) = paths {
                 let list: Vec<String> = paths

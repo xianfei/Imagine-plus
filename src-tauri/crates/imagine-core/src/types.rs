@@ -4,8 +4,10 @@ pub const SUPPORTED_EXTS: [&str; 9] = [
     "gif", "png", "jpg", "webp", "avif", "heic", "bmp", "pdf", "raw",
 ];
 
-pub const RAW_EXTS: [&str; 10] = [
-    "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw",
+pub const RAW_EXTS: &[&str] = &[
+    "dng", "cr2", "cr3", "crw", "nef", "nrw", "arw", "srf", "sr2", "raf", "orf", "rw2", "rwl",
+    "raw", "pef", "ptx", "srw", "3fr", "fff", "iiq", "mos", "erf", "dcr", "kdc", "mrw", "mef",
+    "gpr",
 ];
 
 /// Mirror of `IImageFile` in modules/common/types.ts.
