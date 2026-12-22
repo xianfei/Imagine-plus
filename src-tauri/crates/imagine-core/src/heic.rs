@@ -4,7 +4,49 @@ use std::path::Path;
 use heifer::{EncodeOptions, Image, Metadata};
 use image::{codecs::png::PngEncoder, ImageEncoder, RgbaImage};
 
+use img_parts::Bytes;
+
 use crate::metadata::Meta;
+
+/// Decode a still HEIC/HEIF image natively to upright RGBA8 via `heifer`,
+/// returning its embedded EXIF and ICC metadata.
+pub fn decode_still(bytes: &[u8]) -> Result<(RgbaImage, Meta), String> {
+    let image = heifer::decode_rgba8(bytes, &Default::default()).map_err(|e| e.to_string())?;
+    let rgba = RgbaImage::from_raw(image.width, image.height, image.data)
+        .ok_or_else(|| "heifer returned an invalid pixel buffer".to_string())?;
+    let meta = match heifer::read_metadata(bytes) {
+        Ok(m) => Meta {
+            icc: m.icc_profile.map(Bytes::from),
+            exif: m.exif.map(Bytes::from),
+        },
+        Err(_) => Meta::default(),
+    };
+    Ok((rgba, meta))
+}
+
+/// Write an RGBA8 preview PNG atomically (preserving an optional ICC profile).
+pub fn write_rgba_preview(
+    rgba: &RgbaImage,
+    icc: Option<&[u8]>,
+    path: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let temp = tempfile::NamedTempFile::new_in(crate::files::tmpdir())?;
+    let mut writer = BufWriter::new(temp.as_file());
+    let mut encoder = PngEncoder::new(&mut writer);
+    if let Some(profile) = icc {
+        encoder.set_icc_profile(profile.to_vec())?;
+    }
+    encoder.write_image(
+        rgba.as_raw(),
+        rgba.width(),
+        rgba.height(),
+        image::ExtendedColorType::Rgba8,
+    )?;
+    writer.flush()?;
+    drop(writer);
+    temp.persist(path)?;
+    Ok(())
+}
 
 pub fn encode(rgba: RgbaImage, quality: u8, meta: &Meta) -> Result<Vec<u8>, String> {
     let options = EncodeOptions::new().with_quality(quality);
@@ -26,20 +68,8 @@ pub fn encode(rgba: RgbaImage, quality: u8, meta: &Meta) -> Result<Vec<u8>, Stri
 /// Decode the actual export so quality, resize and transparency are visible in the webview.
 pub fn write_preview(encoded: &[u8], path: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let image = heifer::decode_rgba8(encoded, &Default::default())?;
-    let temp = tempfile::NamedTempFile::new_in(crate::files::tmpdir())?;
-    let mut writer = BufWriter::new(temp.as_file());
-    let mut encoder = PngEncoder::new(&mut writer);
-    if let Some(profile) = heifer::read_metadata(encoded)?.icc_profile {
-        encoder.set_icc_profile(profile)?;
-    }
-    encoder.write_image(
-        &image.data,
-        image.width,
-        image.height,
-        image::ExtendedColorType::Rgba8,
-    )?;
-    writer.flush()?;
-    drop(writer);
-    temp.persist(path)?;
-    Ok(())
+    let rgba = RgbaImage::from_raw(image.width, image.height, image.data)
+        .ok_or("heifer returned an invalid preview buffer")?;
+    let icc = heifer::read_metadata(encoded)?.icc_profile;
+    write_rgba_preview(&rgba, icc.as_deref(), path)
 }

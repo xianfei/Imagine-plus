@@ -5,9 +5,11 @@ use std::path::PathBuf;
 use image::RgbaImage;
 use md5::{Digest, Md5};
 
+use crate::animation::decode_avif_still;
 use crate::codecs;
 use crate::files::{get_file_path, tmpdir};
 use crate::metadata::{self, Meta};
+#[cfg(target_os = "macos")]
 use crate::native_decode;
 use crate::types::{ImageFile, OptimizeOptions, ResizeOptions};
 
@@ -61,9 +63,8 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
 
     // webviews cannot render HEIC: the decoded PNG intermediate doubles
     // as the source preview (same contract as the Electron backend)
-    let intermediate: Option<PathBuf> = matches!(image_file.ext.as_str(), "heic" | "avif")
+    let heic_preview: Option<PathBuf> = (image_file.ext == "heic")
         .then(|| tmpdir().join(format!("{}.1.png", image_file.id)));
-    let wants_preview = image_file.ext == "heic";
 
     // content-addressed cache hit: same input + options already encoded
     if let Ok(meta) = fs::metadata(&dest_path) {
@@ -76,11 +77,9 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         if poster.is_file() {
             dest.poster_url = Some(poster.to_string_lossy().into_owned());
         }
-        if wants_preview {
-            if let Some(inter) = &intermediate {
-                if inter.exists() {
-                    dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
-                }
+        if let Some(inter) = &heic_preview {
+            if inter.exists() {
+                dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
             }
         }
         if let Some(preview) = pdf_source_preview.as_ref().filter(|p| p.is_file()) {
@@ -124,26 +123,50 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         };
         crate::animation::encode(animation, &source_bytes, &image_file.ext, &export_ext, options, &meta)
             .map_err(|e| e.to_string())?
-    } else {
-        let decoded;
-        let bytes = if let Some(inter) = &intermediate {
-            if !inter.exists() {
-                native_decode::decode_to_png(&source_path, inter)?;
+    } else if image_file.ext == "avif" {
+        let (rgba, raw_meta) = decode_avif_still(&source_bytes)?;
+        let meta = if keep_metadata { raw_meta } else { Meta::default() };
+        encode_still(rgba, &export_ext, options, &meta)?
+    } else if image_file.ext == "heic" {
+        let (rgba, raw_meta) = match crate::heic::decode_still(&source_bytes) {
+            Ok(decoded) => decoded,
+            Err(heifer_err) => {
+                #[cfg(target_os = "macos")]
+                {
+                    let inter = heic_preview.as_ref().unwrap();
+                    if !inter.exists() {
+                        native_decode::decode_to_png(&source_path, inter)
+                            .map_err(|sips_err| format!("{heifer_err}; sips fallback: {sips_err}"))?;
+                    }
+                    let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
+                    let meta = metadata::extract(&png_bytes);
+                    let rgba = image::load_from_memory(&png_bytes)
+                        .map_err(|e| e.to_string())?
+                        .into_rgba8();
+                    (rgba, meta)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    return Err(heifer_err);
+                }
             }
-            if wants_preview {
-                dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
-            }
-            decoded = fs::read(inter).map_err(|e| e.to_string())?;
-            decoded.as_slice()
-        } else {
-            &source_bytes
         };
+        if let Some(inter) = &heic_preview {
+            if !inter.exists() {
+                crate::heic::write_rgba_preview(&rgba, raw_meta.icc.as_deref(), inter)
+                    .map_err(|e| e.to_string())?;
+            }
+            dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
+        }
+        let meta = if keep_metadata { raw_meta } else { Meta::default() };
+        encode_still(rgba, &export_ext, options, &meta)?
+    } else {
         let meta = if keep_metadata || export_ext == "heic" {
-            metadata::extract(bytes)
+            metadata::extract(&source_bytes)
         } else {
             Meta::default()
         };
-        let mut decoded = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+        let mut decoded = image::load_from_memory(&source_bytes).map_err(|e| e.to_string())?;
         if export_ext == "heic" {
             // HEIF stores upright pixels. Apply the source orientation even when stripping EXIF.
             if let Some(orientation) = meta.exif.as_deref()
@@ -217,32 +240,6 @@ pub(crate) fn encode_still(
     };
 
     Ok(encoded)
-}
-
-/// Persist raw RGBA (decoded in the webview on platforms without native
-/// HEIC/AVIF support) as the standard `{id}.1.png` intermediate.
-pub fn write_intermediate_png(
-    id: &str,
-    width: u32,
-    height: u32,
-    data: &[u8],
-) -> Result<(), String> {
-    let expected = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|n| n.checked_mul(4))
-        .ok_or("dimensions overflow")?;
-    if data.len() != expected {
-        return Err(format!(
-            "raw buffer size {} does not match {width}x{height} RGBA",
-            data.len()
-        ));
-    }
-
-    let rgba = RgbaImage::from_raw(width, height, data.to_vec())
-        .ok_or("invalid raw buffer")?;
-
-    let dest = tmpdir().join(format!("{id}.1.png"));
-    rgba.save(&dest).map_err(|e| e.to_string())
 }
 
 /// In-place ICC -> sRGB pixel conversion via qcms (Firefox's CMS).
@@ -580,6 +577,95 @@ mod tests {
                 assert_eq!(orientation, Some(image::metadata::Orientation::NoTransforms));
             }
         }
+    }
+
+    #[test]
+    fn native_avif_and_heic_still_decode_roundtrip() {
+        let _ = fs::create_dir_all(tmpdir());
+        let mut pixels = test_image(128, 96);
+        for (x, _, pixel) in pixels.enumerate_pixels_mut() {
+            if x < 40 {
+                pixel[3] = 0;
+            }
+        }
+        let png_src = ingest(&pixels, "png", "t-native-decode-src");
+
+        // Still AVIF encode -> native libavif decode -> JPG / PNG / WebP
+        let avif = optimize(
+            &png_src,
+            &OptimizeOptions {
+                export_ext: Some("avif".into()),
+                quality: Some(80),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(avif.ext, "avif");
+        for target in ["jpg", "png", "webp"] {
+            let out = optimize(
+                &avif,
+                &OptimizeOptions {
+                    export_ext: Some(target.into()),
+                    quality: Some(85),
+                    color: Some(128),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(out.ext, target);
+            assert!(out.size > 0);
+            let decoded = image::open(files::get_file_path(&out.id, &out.ext)).unwrap();
+            assert_eq!((decoded.width(), decoded.height()), (128, 96));
+        }
+
+        // Still HEIC encode -> native heifer decode -> JPG / PNG / WebP / AVIF + source preview
+        let heic = optimize(
+            &png_src,
+            &OptimizeOptions {
+                export_ext: Some("heic".into()),
+                quality: Some(85),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(heic.ext, "heic");
+        for target in ["jpg", "png", "webp", "avif"] {
+            let out = optimize(
+                &heic,
+                &OptimizeOptions {
+                    export_ext: Some(target.into()),
+                    quality: Some(80),
+                    color: Some(128),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(out.ext, target);
+            assert!(out.size > 0);
+            assert!(
+                out.source_preview_url.as_ref().is_some_and(|p| PathBuf::from(p).is_file()),
+                "heic decode must generate source preview PNG"
+            );
+            if target != "avif" {
+                let decoded = image::open(files::get_file_path(&out.id, &out.ext)).unwrap();
+                assert_eq!((decoded.width(), decoded.height()), (128, 96));
+            }
+        }
+        // Alpha preserved when decoding HEIC to PNG
+        let heic_to_png = optimize(
+            &heic,
+            &OptimizeOptions {
+                export_ext: Some("png".into()),
+                color: Some(256),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let rgba = image::open(files::get_file_path(&heic_to_png.id, "png"))
+            .unwrap()
+            .into_rgba8();
+        assert!(rgba.get_pixel(5, 48)[3] < 10);
+        assert!(rgba.get_pixel(80, 48)[3] > 245);
     }
 
     #[cfg(target_os = "macos")]

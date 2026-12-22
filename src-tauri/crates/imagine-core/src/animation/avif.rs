@@ -102,6 +102,36 @@ unsafe fn rgb_view(
     Ok(rgb)
 }
 
+/// Decode a still AVIF image directly to RGBA8 via libavif, extracting ICC/EXIF.
+pub(crate) fn decode_still(bytes: &[u8]) -> std::result::Result<(RgbaImage, Meta), String> {
+    unsafe {
+        let ptr =
+            NonNull::new(ffi::avifDecoderCreate()).ok_or("could not allocate AVIF decoder")?;
+        let decoder = guard(ptr, |ptr| ffi::avifDecoderDestroy(ptr.as_ptr()));
+        let ptr = decoder.as_ptr();
+        (*ptr).maxThreads = threads();
+        check(ffi::avifDecoderSetIOMemory(ptr, bytes.as_ptr(), bytes.len()))
+            .map_err(|e| e.to_string())?;
+        check(ffi::avifDecoderParse(ptr)).map_err(|e| e.to_string())?;
+        check(ffi::avifDecoderNextImage(ptr)).map_err(|e| e.to_string())?;
+
+        let info = decoder.as_ref();
+        let image = &*info.image;
+        let metadata = Meta {
+            icc: copy_payload(&image.icc),
+            exif: copy_payload(&image.exif),
+        };
+        let mut limits = image::Limits::default();
+        limits
+            .reserve_buffer(image.width, image.height, image::ColorType::Rgba8)
+            .map_err(|e| e.to_string())?;
+        let mut rgba = RgbaImage::new(image.width, image.height);
+        let mut rgb = rgb_view(info.image, &mut rgba).map_err(|e| e.to_string())?;
+        check(ffi::avifImageYUVToRGB(info.image, &mut rgb)).map_err(|e| e.to_string())?;
+        Ok((rgba, metadata))
+    }
+}
+
 pub(super) fn encode(
     animation: Animation,
     options: &OptimizeOptions,

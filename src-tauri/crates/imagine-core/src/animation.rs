@@ -103,6 +103,7 @@ pub fn poster_path(id: &str) -> std::path::PathBuf {
 }
 
 pub(super) use gif_codec::encode_still as encode_still_gif;
+pub(crate) use avif::decode_still as decode_avif_still;
 
 pub(crate) fn encode(
     mut animation: Animation<'_>,

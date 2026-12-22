@@ -43,7 +43,6 @@
     "eslint-plugin-unicorn": "^41.0.0",
     "jest": "^27.5.1",
     "less": "^4.1.1",
-    "libheif-js": "^1.19.8",
     "popper.js": "^1.16.1",
     "react": "^17.0.1",
     "react-dom": "^17.0.1",
