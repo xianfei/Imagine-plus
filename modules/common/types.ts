@@ -26,6 +26,7 @@ export enum SupportedExt {
   avif = 'avif',
   heic = 'heic',
   bmp = 'bmp',
+  pdf = 'pdf',
 }
 
 export const SupportedExtAlias: Record<string, SupportedExt> = {
@@ -93,6 +94,11 @@ export interface IImageFile {
    * to the source image's url by the reducer
    */
   sourcePreviewUrl?: string
+
+  /** PDF page metadata when expanded from a multi-page PDF document */
+  pageIndex?: number
+  pageCount?: number
+  sourceId?: string
 }
 
 export interface IOptimizeOptions {
@@ -111,6 +117,10 @@ export interface IOptimizeOptions {
   progressive?: boolean
 
   resize?: IResizeOptions
+
+  pdfDpi?: number
+
+  pdfWhiteBg?: boolean
 }
 
 export interface ITaskItem {
@@ -147,6 +157,7 @@ export interface IDefaultOptions {
   avif: IOptimizeOptions
   heic: IOptimizeOptions
   bmp: IOptimizeOptions
+  pdf: IOptimizeOptions
 }
 
 export type QualityMatrix = Partial<Record<SupportedExt, Partial<Record<SupportedExt, number>>>>
@@ -155,6 +166,8 @@ export interface IOutputPreferences {
   matrixEnabled: boolean
   qualityMatrix: QualityMatrix
   showOutputTotal: boolean
+  pdfDpi?: number
+  pdfWhiteBg?: boolean
 }
 
 export interface IGlobals {

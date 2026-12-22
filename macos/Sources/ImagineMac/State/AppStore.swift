@@ -159,7 +159,7 @@ final class AppStore {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [
-            .png, .jpeg, .webP, .gif, .heic, .bmp, .folder,
+            .png, .jpeg, .webP, .gif, .heic, .bmp, .pdf, .folder,
             UTType("public.avif") ?? .image,
             UTType("public.heif") ?? .image,
         ]
@@ -217,8 +217,10 @@ final class AppStore {
         isAnimated: Bool
     ) -> OptimizeOptions {
         let sourceDefault = preferences.defaults(for: source)
-        var exportExt = target ?? sourceDefault.exportExt ?? (source == .bmp ? .jpg : source)
+        let fallbackTarget: SupportedExt = source == .bmp ? .jpg : (source == .pdf ? .png : source)
+        var exportExt = target ?? sourceDefault.exportExt ?? fallbackTarget
         if exportExt == .bmp { exportExt = .jpg }
+        if exportExt == .pdf { exportExt = .png }
 
         // Keep animated format if user hasn't explicitly overridden target and default would drop animation
         if target == nil, isAnimated, !exportExt.supportsAnimation {
@@ -238,6 +240,10 @@ final class AppStore {
         }
         if resizeOptions.enabled {
             opts.resize = resizeOptions
+        }
+        if source == .pdf {
+            opts.pdfDpi = preferences.pdfDpi
+            opts.pdfWhiteBg = preferences.pdfWhiteBg
         }
         return opts
     }
@@ -498,7 +504,15 @@ final class AppStore {
     }
 
     func revealInFinder(task: TaskItem) {
-        let url = URL(fileURLWithPath: task.image.originalName)
+        var url = URL(fileURLWithPath: task.image.originalName)
+        if !FileManager.default.fileExists(atPath: url.path),
+           task.image.ext == .pdf,
+           let range = task.image.originalName.range(of: #"_p\d+(?=\.pdf$)"#, options: [.regularExpression, .caseInsensitive])
+        {
+            var restored = task.image.originalName
+            restored.removeSubrange(range)
+            url = URL(fileURLWithPath: restored)
+        }
         NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 

@@ -59,6 +59,13 @@ export const createOptimizeOptions = (ext: SupportedExt) => {
       })
       break
 
+    case SupportedExt.pdf:
+      Object.assign(optimizeOptions, {
+        exportExt: SupportedExt.png,
+        color: 128,
+      })
+      break
+
     default:
   }
 
@@ -114,6 +121,10 @@ function getInitialTaskOptions(globals: IGlobals, source: SupportedExt, target?:
     else options.quality = value
   }
   if (resizeOptions.enabled) options.resize = resizeOptions
+  if (source === SupportedExt.pdf) {
+    options.pdfDpi = outputPreferences.pdfDpi ?? 150
+    options.pdfWhiteBg = outputPreferences.pdfWhiteBg ?? true
+  }
   return options
 }
 
@@ -314,6 +325,8 @@ export default handleActions<IState, any>({
       matrixEnabled: false,
       qualityMatrix: {},
       showOutputTotal: false,
+      pdfDpi: 150,
+      pdfWhiteBg: true,
       ...storage.getSettings().outputPreferences,
     },
     defaultOptions: {
@@ -324,6 +337,7 @@ export default handleActions<IState, any>({
       avif: createOptimizeOptions(SupportedExt.avif),
       heic: createOptimizeOptions(SupportedExt.heic),
       bmp: createOptimizeOptions(SupportedExt.bmp),
+      pdf: createOptimizeOptions(SupportedExt.pdf),
       ...(savedDefaultOptions || {}),
     },
     ...(savedOptions ? otherSavedOptions : {}),

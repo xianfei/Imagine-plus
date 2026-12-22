@@ -360,6 +360,11 @@ test('set globalOptions', () => {
       quality: 80,
       exportExt: SupportedExt.jpg,
     },
+
+    pdf: {
+      color: 128,
+      exportExt: SupportedExt.png,
+    },
   })
 
   store.dispatch(actions.taskAdd([image1, image2]))
@@ -476,4 +481,35 @@ test('declining a static import default preserves animations and applies the map
   const [animated, still] = store.getState().tasks
   expect(animated.options).toEqual({ exportExt: SupportedExt.gif, color: 64 })
   expect(still.options).toEqual({ exportExt: SupportedExt.jpg, quality: 80 })
+})
+
+test('PDF tasks inherit pdfDpi and pdfWhiteBg preferences and update on optionsApply', () => {
+  const store = createStore()
+  const pdfPage: IImageFile = {
+    id: 'pdf-p0',
+    url: 'doc.pdf',
+    size: 512,
+    ext: SupportedExt.pdf,
+    originalName: 'doc_p01.pdf',
+    pageIndex: 0,
+    pageCount: 2,
+    sourceId: 'pdf-src',
+  }
+
+  store.dispatch(actions.taskAdd([pdfPage]))
+  expect(store.getState().tasks[0].options).toEqual({
+    exportExt: SupportedExt.png,
+    color: 128,
+    pdfDpi: 150,
+    pdfWhiteBg: true,
+  })
+
+  store.dispatch(actions.outputPreferences({ pdfDpi: 300, pdfWhiteBg: false }))
+  store.dispatch(actions.optionsApply())
+  expect(store.getState().tasks[0].options).toEqual({
+    exportExt: SupportedExt.png,
+    color: 128,
+    pdfDpi: 300,
+    pdfWhiteBg: false,
+  })
 })

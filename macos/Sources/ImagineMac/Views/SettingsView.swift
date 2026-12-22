@@ -192,6 +192,64 @@ private struct CompressionSettingsTab: View {
                         Text(l10n.outputParamsTitle)
                             .font(.headline)
                     }
+                    // Section 3: PDF Rasterization Options
+                    GroupBox {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(l10n.pdfSettingsDesc)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+
+                            HStack(spacing: 12) {
+                                Text(l10n.pdfDpiLabel)
+                                    .font(.system(size: 12.5))
+
+                                Spacer()
+
+                                Picker("", selection: Binding(
+                                    get: { [72, 150, 300].contains(store.preferences.pdfDpi) ? store.preferences.pdfDpi : 0 },
+                                    set: { val in
+                                        if val > 0 {
+                                            store.preferences.pdfDpi = val
+                                        } else if [72, 150, 300].contains(store.preferences.pdfDpi) {
+                                            store.preferences.pdfDpi = 200
+                                        }
+                                    }
+                                )) {
+                                    Text("72 PPI").tag(72)
+                                    Text("150 PPI").tag(150)
+                                    Text("300 PPI").tag(300)
+                                    Text(l10n.pdfDpiCustom).tag(0)
+                                }
+                                .labelsHidden()
+                                .controlSize(.small)
+                                .frame(width: 110)
+
+                                TextField("150", value: $store.preferences.pdfDpi, format: .number)
+                                    .textFieldStyle(.roundedBorder)
+                                    .controlSize(.small)
+                                    .multilineTextAlignment(.trailing)
+                                    .frame(width: 62)
+                                    .onChange(of: store.preferences.pdfDpi) { _, newVal in
+                                        let clamped = min(max(newVal, 36), 600)
+                                        if clamped != newVal {
+                                            store.preferences.pdfDpi = clamped
+                                        }
+                                    }
+
+                                Text("PPI")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Toggle(l10n.pdfWhiteBgLabel, isOn: $store.preferences.pdfWhiteBg)
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                        }
+                        .padding(6)
+                    } label: {
+                        Text(l10n.pdfSettingsTitle)
+                            .font(.headline)
+                    }
                 }
                 .padding(16)
             }
@@ -203,6 +261,8 @@ private struct CompressionSettingsTab: View {
                     store.preferences.defaultOptions = AppPreferences.factoryDefaultOptions()
                     store.preferences.qualityMatrix.removeAll()
                     store.preferences.matrixEnabled = false
+                    store.preferences.pdfDpi = 150
+                    store.preferences.pdfWhiteBg = true
                 }
 
                 Spacer()
@@ -224,9 +284,11 @@ private struct FormatMappingRow: View {
     @Environment(AppStore.self) private var store
 
     private var targetExt: SupportedExt {
-        let configured = store.preferences.defaults(for: sourceExt).exportExt
-            ?? (sourceExt == .bmp ? .jpg : sourceExt)
-        return configured == .bmp ? .jpg : configured
+        let fallback: SupportedExt = sourceExt == .bmp ? .jpg : (sourceExt == .pdf ? .png : sourceExt)
+        let configured = store.preferences.defaults(for: sourceExt).exportExt ?? fallback
+        if configured == .bmp { return .jpg }
+        if configured == .pdf { return .png }
+        return configured
     }
 
     var body: some View {

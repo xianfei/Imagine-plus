@@ -5,5 +5,6 @@ pub mod files;
 pub mod heic;
 pub mod metadata;
 pub mod native_decode;
+pub mod pdf;
 pub mod pipeline;
 pub mod types;

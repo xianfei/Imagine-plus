@@ -66,4 +66,9 @@ export default {
   unsaved_close_confirm: '{0} imported image(s) have not been saved. Close anyway?',
   importing_images: 'Importing images…',
   saving_images: 'Saving images…',
+  pdf_settings: 'PDF',
+  pdf_settings_desc: 'Default rasterization options when importing PDF pages. Click the apply button at top right to re-render existing PDF tasks.',
+  pdf_dpi: 'Render resolution',
+  pdf_dpi_custom: 'Custom',
+  pdf_white_bg: 'Fill transparent PDF pages with a white background',
 }

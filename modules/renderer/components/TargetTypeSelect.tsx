@@ -33,6 +33,8 @@ class TargetTypeSelect extends PureComponent<ITargetTypeSelectProps, Empty> {
 
     if (targetExt === SupportedExt.bmp) {
       targetExt = SupportedExt.jpg
+    } else if (targetExt === SupportedExt.pdf) {
+      targetExt = SupportedExt.png
     }
 
     return (

@@ -9,6 +9,7 @@ enum SupportedExt: String, Codable, CaseIterable, Identifiable, Sendable {
     case avif
     case heic
     case bmp
+    case pdf
 
     var id: String { rawValue }
 
@@ -21,6 +22,7 @@ enum SupportedExt: String, Codable, CaseIterable, Identifiable, Sendable {
         case .avif: return "AVIF"
         case .heic: return "HEIC"
         case .bmp: return "BMP"
+        case .pdf: return "PDF"
         }
     }
 
@@ -45,6 +47,7 @@ enum SupportedExt: String, Codable, CaseIterable, Identifiable, Sendable {
         case .avif: return UTType("public.avif") ?? .image
         case .heic: return .heic
         case .bmp: return .bmp
+        case .pdf: return .pdf
         }
     }
 }
@@ -95,6 +98,9 @@ struct ImageFile: Codable, Equatable, Sendable {
     var sourcePreviewUrl: String?
     var previewUrl: String?
     var posterUrl: String?
+    let pageIndex: Int?
+    let pageCount: Int?
+    let sourceId: String?
 
     var displayFileURL: URL {
         URL(fileURLWithPath: previewUrl ?? url)
@@ -125,6 +131,8 @@ struct OptimizeOptions: Codable, Equatable, Sendable {
     var progressive: Bool?
     var resize: ResizeOptions?
     var firstFrameOnly: Bool?
+    var pdfDpi: Int?
+    var pdfWhiteBg: Bool?
 
     static func factoryDefault(for ext: SupportedExt) -> OptimizeOptions {
         switch ext {
@@ -136,6 +144,8 @@ struct OptimizeOptions: Codable, Equatable, Sendable {
             return OptimizeOptions(color: 128, exportExt: ext)
         case .bmp:
             return OptimizeOptions(quality: 80, exportExt: .jpg)
+        case .pdf:
+            return OptimizeOptions(color: 128, exportExt: .png)
         }
     }
 }
@@ -159,7 +169,16 @@ struct TaskItem: Identifiable, Equatable, Sendable {
     var revision: Int = 0
 
     var exportExt: SupportedExt {
-        options.exportExt ?? (image.ext == .bmp ? .jpg : image.ext)
+        if let configured = options.exportExt {
+            if configured == .bmp { return .jpg }
+            if configured == .pdf { return .png }
+            return configured
+        }
+        switch image.ext {
+        case .bmp: return .jpg
+        case .pdf: return .png
+        default: return image.ext
+        }
     }
 
     var isSavable: Bool {
@@ -222,6 +241,8 @@ struct AppPreferences: Codable, Equatable, Sendable {
     var checkUpdates: Bool = true
     var matrixEnabled: Bool = false
     var qualityMatrix: [String: [String: Int]] = [:]
+    var pdfDpi: Int = 150
+    var pdfWhiteBg: Bool = true
     var defaultOptions: [String: OptimizeOptions] = Self.factoryDefaultOptions()
 
     static func factoryDefaultOptions() -> [String: OptimizeOptions] {
@@ -245,6 +266,8 @@ struct AppPreferences: Codable, Equatable, Sendable {
         checkUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkUpdates) ?? true
         matrixEnabled = try c.decodeIfPresent(Bool.self, forKey: .matrixEnabled) ?? false
         qualityMatrix = try c.decodeIfPresent([String: [String: Int]].self, forKey: .qualityMatrix) ?? [:]
+        pdfDpi = try c.decodeIfPresent(Int.self, forKey: .pdfDpi) ?? 150
+        pdfWhiteBg = try c.decodeIfPresent(Bool.self, forKey: .pdfWhiteBg) ?? true
         defaultOptions = try c.decodeIfPresent([String: OptimizeOptions].self, forKey: .defaultOptions)
             ?? Self.factoryDefaultOptions()
     }

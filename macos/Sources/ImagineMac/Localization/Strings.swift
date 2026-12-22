@@ -45,8 +45,8 @@ struct L10n: Sendable {
     var dropTitle: String { t("Drop images or folders here", "拖拽图片或文件夹到这里") }
     var dropSubtitle: String {
         t(
-            "Supports PNG, JPEG, WebP, AVIF, HEIC, GIF & BMP",
-            "支持 PNG、JPEG、WebP、AVIF、HEIC、GIF、BMP"
+            "Supports PNG, JPEG, WebP, AVIF, HEIC, GIF, BMP & PDF",
+            "支持 PNG、JPEG、WebP、AVIF、HEIC、GIF、BMP、PDF"
         )
     }
     var dropActiveTitle: String { t("Release to Optimize", "松开立即压缩") }
@@ -118,4 +118,14 @@ struct L10n: Sendable {
     var back: String { t("Back", "返回") }
     var fitToView: String { t("Fit", "适应") }
     var actualSize: String { t("1:1", "1:1") }
+    var pdfSettingsTitle: String { t("PDF", "PDF") }
+    var pdfSettingsDesc: String {
+        t(
+            "Default rasterization options when importing PDF pages. Click apply below to re-render existing PDF tasks.",
+            "导入 PDF 页面时的默认光栅化参数。修改后点击下方应用按钮即可重新渲染现有 PDF 任务。"
+        )
+    }
+    var pdfDpiLabel: String { t("Render Resolution", "渲染分辨率") }
+    var pdfDpiCustom: String { t("Custom", "自定义") }
+    var pdfWhiteBgLabel: String { t("Fill transparent pages with white background", "为透明背景 PDF 填充白色底色") }
 }

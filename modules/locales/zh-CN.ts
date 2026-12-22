@@ -66,4 +66,9 @@ export default {
   unsaved_close_confirm: '还有 {0} 张导入的图片尚未保存，仍要关闭吗？',
   importing_images: '正在导入图片…',
   saving_images: '正在保存图片…',
+  pdf_settings: 'PDF',
+  pdf_settings_desc: '导入 PDF 页面时的默认光栅化参数。修改后点击右上角按钮即可重新渲染现有 PDF 任务。',
+  pdf_dpi: '渲染分辨率',
+  pdf_dpi_custom: '自定义',
+  pdf_white_bg: '为透明背景 PDF 填充白色底色',
 }

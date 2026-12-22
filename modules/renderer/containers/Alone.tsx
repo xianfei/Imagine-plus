@@ -83,7 +83,10 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
     // heic sources become previewable once the backend has decoded the
     // PNG intermediate (image.url is swapped by the reducer); until then
     // ignore the switch instead of showing a broken image
-    if (task.image.ext === SupportedExt.heic && task.image.url.endsWith('.heic')) {
+    if (
+      (task.image.ext === SupportedExt.heic && task.image.url.endsWith('.heic'))
+      || (task.image.ext === SupportedExt.pdf && task.image.url.endsWith('.pdf'))
+    ) {
       return
     }
     this.setState({

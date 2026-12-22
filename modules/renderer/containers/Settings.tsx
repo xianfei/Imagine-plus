@@ -30,6 +30,7 @@ const INPUT_EXTS: { ext: SupportedExt, label: string }[] = [
   { ext: SupportedExt.avif, label: 'AVIF' },
   { ext: SupportedExt.heic, label: 'HEIC' },
   { ext: SupportedExt.bmp, label: 'BMP' },
+  { ext: SupportedExt.pdf, label: 'PDF' },
 ]
 
 const OUTPUT_EXTS: { ext: SupportedExt, label: string }[] = [
@@ -144,6 +145,69 @@ function QualityMatrixTable({
   )
 }
 
+const PDF_DPI_PRESETS = [72, 150, 300]
+
+function PdfSettingsSection({
+  preferences, onPreferencesChange,
+}: Pick<IProps, 'preferences'> & Pick<IDispatchProps, 'onPreferencesChange'>) {
+  const dpi = preferences.pdfDpi ?? 150
+  const whiteBg = preferences.pdfWhiteBg ?? true
+  const presetValue = PDF_DPI_PRESETS.includes(dpi) ? String(dpi) : 'custom'
+
+  return (
+    <section>
+      <h2>{__('pdf_settings')}</h2>
+      <p className="section-desc">{__('pdf_settings_desc')}</p>
+      <div className="settings-row">
+        <label className="row-label-wide" htmlFor="pdf-dpi-preset">{__('pdf_dpi')}</label>
+        <Select
+          id="pdf-dpi-preset"
+          value={presetValue}
+          onChange={(e) => {
+            const val = e.target.value
+            if (val !== 'custom') {
+              onPreferencesChange({ pdfDpi: Number(val) })
+            } else if (PDF_DPI_PRESETS.includes(dpi)) {
+              onPreferencesChange({ pdfDpi: 200 })
+            }
+          }}
+        >
+          {PDF_DPI_PRESETS.map((p) => (
+            <option key={p} value={String(p)}>{`${p} PPI`}</option>
+          ))}
+          <option value="custom">{__('pdf_dpi_custom')}</option>
+        </Select>
+        <input
+          className="pdf-dpi-input"
+          type="number"
+          min={36}
+          max={600}
+          aria-label={__('pdf_dpi')}
+          value={dpi}
+          onChange={(e) => {
+            const next = e.currentTarget.valueAsNumber
+            if (Number.isFinite(next) && next >= 36 && next <= 600) {
+              onPreferencesChange({ pdfDpi: Math.round(next) })
+            }
+          }}
+        />
+        <span className="pdf-dpi-unit">PPI</span>
+      </div>
+      <div className="settings-row">
+        <label htmlFor="pdf-white-bg">
+          <input
+            id="pdf-white-bg"
+            type="checkbox"
+            checked={whiteBg}
+            onChange={(e) => onPreferencesChange({ pdfWhiteBg: e.target.checked })}
+          />
+          <span>{__('pdf_white_bg')}</span>
+        </label>
+      </div>
+    </section>
+  )
+}
+
 function Settings(props: IProps & IDispatchProps) {
   const {
     visible, optionsMap, preferences, onPreferencesChange, onOptionsChange, onApply, onClose,
@@ -248,6 +312,11 @@ function Settings(props: IProps & IDispatchProps) {
             </div>
           ))}
         </section>
+
+        <PdfSettingsSection
+          preferences={preferences}
+          onPreferencesChange={onPreferencesChange}
+        />
 
         <section>
           <h2>{__('general')}</h2>

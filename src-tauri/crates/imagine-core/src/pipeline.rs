@@ -16,7 +16,8 @@ use crate::types::{ImageFile, OptimizeOptions, ResizeOptions};
 /// AVIF, HEIC/AVIF input via macOS ImageIO, EXIF/ICC preservation, SIMD
 /// Lanczos3 resize with the three resize modes.
 pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<ImageFile, String> {
-    let source_path = get_file_path(&image_file.id, &image_file.ext);
+    let source_id = image_file.source_id.as_deref().unwrap_or(&image_file.id);
+    let source_path = get_file_path(source_id, &image_file.ext);
 
     let options_json = serde_json::to_string(options).map_err(|e| e.to_string())?;
     let optimized_id = hex::encode(Md5::digest(format!("{}{}", image_file.id, options_json)));
@@ -27,6 +28,8 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         .unwrap_or_else(|| image_file.ext.clone());
     if export_ext == "bmp" {
         export_ext = "jpg".to_string();
+    } else if export_ext == "pdf" {
+        export_ext = "png".to_string();
     }
 
     let dest_path = tmpdir().join(format!("{optimized_id}.{export_ext}"));
@@ -40,6 +43,8 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
     );
 
     let output_preview = (export_ext == "heic").then(|| get_file_path(&optimized_id, "preview.png"));
+    let pdf_source_preview = (image_file.ext == "pdf")
+        .then(|| tmpdir().join(format!("{optimized_id}.source.png")));
     let mut dest = ImageFile {
         id: optimized_id,
         url: dest_path.to_string_lossy().into_owned(),
@@ -49,6 +54,9 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         source_preview_url: None,
         preview_url: output_preview.as_ref().map(|p| p.to_string_lossy().into_owned()),
         poster_url: None,
+        page_index: image_file.page_index,
+        page_count: image_file.page_count,
+        source_id: image_file.source_id.clone(),
     };
 
     // webviews cannot render HEIC: the decoded PNG intermediate doubles
@@ -75,6 +83,9 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
                 }
             }
         }
+        if let Some(preview) = pdf_source_preview.as_ref().filter(|p| p.is_file()) {
+            dest.source_preview_url = Some(preview.to_string_lossy().into_owned());
+        }
         return Ok(dest);
     }
 
@@ -84,7 +95,26 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
     let animation = crate::animation::Animation::open(&source_bytes, &image_file.ext)
         .map_err(|e| e.to_string())?;
     let keep_metadata = options.keep_metadata.unwrap_or(true);
-    let encoded = if let Some(mut animation) = animation {
+    let encoded = if image_file.ext == "pdf" {
+        let rgba = crate::pdf::render_page(
+            &source_bytes,
+            image_file.page_index.unwrap_or(0),
+            options.pdf_dpi.unwrap_or(150),
+            options.pdf_white_bg.unwrap_or(true),
+            options.resize.as_ref(),
+        )?;
+        if let Some(preview_path) = &pdf_source_preview {
+            let mut temp = tempfile::NamedTempFile::new_in(tmpdir()).map_err(|e| e.to_string())?;
+            image::DynamicImage::ImageRgba8(rgba.clone())
+                .write_to(temp.as_file_mut(), image::ImageFormat::Png)
+                .map_err(|e| e.to_string())?;
+            temp.persist(preview_path).map_err(|e| e.to_string())?;
+            dest.source_preview_url = Some(preview_path.to_string_lossy().into_owned());
+        }
+        let mut opts_no_resize = options.clone();
+        opts_no_resize.resize = None;
+        encode_still(rgba, &export_ext, &opts_no_resize, &Meta::default())?
+    } else if let Some(mut animation) = animation {
         let meta = if !keep_metadata {
             Meta::default()
         } else if image_file.ext == "avif" {
@@ -313,6 +343,9 @@ mod tests {
             source_preview_url: None,
             preview_url: None,
             poster_url: None,
+            page_index: None,
+            page_count: None,
+            source_id: None,
         }
     }
 
@@ -454,6 +487,9 @@ mod tests {
             source_preview_url: None,
             preview_url: None,
             poster_url: None,
+            page_index: None,
+            page_count: None,
+            source_id: None,
         };
 
         for run in 0..3 {
@@ -572,6 +608,9 @@ mod tests {
             source_preview_url: None,
             preview_url: None,
             poster_url: None,
+            page_index: None,
+            page_count: None,
+            source_id: None,
         };
 
         let options = OptimizeOptions {

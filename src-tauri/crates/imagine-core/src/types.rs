@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const SUPPORTED_EXTS: [&str; 7] = ["gif", "png", "jpg", "webp", "avif", "heic", "bmp"];
+pub const SUPPORTED_EXTS: [&str; 8] = ["gif", "png", "jpg", "webp", "avif", "heic", "bmp", "pdf"];
 
 /// Mirror of `IImageFile` in modules/common/types.ts.
 /// `url` carries a plain absolute path; the frontend bridge converts it
@@ -19,6 +19,12 @@ pub struct ImageFile {
     pub preview_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub poster_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
 }
 
 /// Mirror of `IResizeOptions`.
@@ -48,6 +54,10 @@ pub struct OptimizeOptions {
     pub resize: Option<ResizeOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_frame_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_dpi: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_white_bg: Option<bool>,
 }
 
 /// Mirror of `IBackendState`, extended with localized menu labels so the

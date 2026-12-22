@@ -11,6 +11,7 @@ extension SupportedExt {
         case .heic: return Color(red: 0.95, green: 0.36, blue: 0.58)
         case .gif: return Color(red: 0.92, green: 0.74, blue: 0.18)
         case .bmp: return Color(red: 0.54, green: 0.60, blue: 0.70)
+        case .pdf: return Color(red: 0.88, green: 0.28, blue: 0.28)
         }
     }
 }

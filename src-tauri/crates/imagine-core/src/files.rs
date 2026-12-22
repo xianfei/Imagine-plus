@@ -46,6 +46,10 @@ fn has_heix_brand(bytes: &[u8]) -> bool {
 }
 
 fn sniff_bytes(bytes: &[u8]) -> Option<String> {
+    if crate::pdf::is_pdf(bytes) {
+        return Some("pdf".to_string());
+    }
+
     let ext = if has_heix_brand(bytes) {
         "heic"
     } else {
@@ -119,6 +123,52 @@ pub fn save_files_tmp(files: &[PathBuf]) -> Vec<ImageFile> {
             continue;
         }
 
+        if ext == "pdf" {
+            let count = match crate::pdf::page_count(&content) {
+                Ok(n) => n,
+                Err(err) => {
+                    log::warn!("Could not read PDF {}: {err}", file.display());
+                    continue;
+                }
+            };
+            if count == 0 {
+                continue;
+            }
+            let per_page_size = (size / u64::from(count)).max(1);
+            let pad_width = count.to_string().len().max(2);
+            for page_idx in 0..count {
+                let page_id = format!("{id}p{page_idx}");
+                let page_original_name = if count == 1 {
+                    path_str.clone().into_owned()
+                } else {
+                    let path = Path::new(file);
+                    let stem = path
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+                    parent
+                        .join(format!("{stem}_p{:0pad_width$}.pdf", page_idx + 1))
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                result.push(ImageFile {
+                    id: page_id,
+                    url: dest.to_string_lossy().into_owned(),
+                    size: per_page_size,
+                    ext: "pdf".to_string(),
+                    original_name: page_original_name,
+                    source_preview_url: None,
+                    preview_url: None,
+                    poster_url: None,
+                    page_index: Some(page_idx),
+                    page_count: Some(count),
+                    source_id: Some(id.clone()),
+                });
+            }
+            continue;
+        }
+
         let poster_url = crate::animation::poster(&content, &ext, &id).unwrap_or_else(|err| {
             log::warn!("Could not read animation preview for {}: {err}", file.display());
             None
@@ -132,6 +182,9 @@ pub fn save_files_tmp(files: &[PathBuf]) -> Vec<ImageFile> {
             original_name: path_str.into_owned(),
             source_preview_url: None,
             preview_url: None,
+            page_index: None,
+            page_count: None,
+            source_id: None,
         });
     }
 

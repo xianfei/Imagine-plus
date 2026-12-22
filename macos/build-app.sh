@@ -131,6 +131,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
                 <string>public.heic</string>
                 <string>public.heif</string>
                 <string>com.microsoft.bmp</string>
+                <string>com.adobe.pdf</string>
             </array>
         </dict>
     </array>
