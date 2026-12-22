@@ -289,9 +289,9 @@ private struct FormatMappingRow: View {
     @Environment(AppStore.self) private var store
 
     private var targetExt: SupportedExt {
-        let fallback: SupportedExt = sourceExt == .bmp ? .jpg : (sourceExt == .pdf ? .png : sourceExt)
+        let fallback: SupportedExt = (sourceExt == .bmp || sourceExt == .raw) ? .jpg : (sourceExt == .pdf ? .png : sourceExt)
         let configured = store.preferences.defaults(for: sourceExt).exportExt ?? fallback
-        if configured == .bmp { return .jpg }
+        if configured == .bmp || configured == .raw { return .jpg }
         if configured == .pdf { return .png }
         return configured
     }

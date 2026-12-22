@@ -45,8 +45,8 @@ struct L10n: Sendable {
     var dropTitle: String { t("Drop images or folders here", "拖拽图片或文件夹到这里") }
     var dropSubtitle: String {
         t(
-            "Supports PNG, JPEG, WebP, AVIF, HEIC, GIF, BMP & PDF",
-            "支持 PNG、JPEG、WebP、AVIF、HEIC、GIF、BMP、PDF"
+            "Supports PNG, JPEG, WebP, AVIF, HEIC, GIF, BMP, PDF & RAW",
+            "支持 PNG、JPEG、WebP、AVIF、HEIC、GIF、BMP、PDF、RAW"
         )
     }
     var dropActiveTitle: String { t("Release to Optimize", "松开立即压缩") }

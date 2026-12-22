@@ -365,6 +365,11 @@ test('set globalOptions', () => {
       color: 128,
       exportExt: SupportedExt.png,
     },
+
+    raw: {
+      quality: 80,
+      exportExt: SupportedExt.jpg,
+    },
   })
 
   store.dispatch(actions.taskAdd([image1, image2]))

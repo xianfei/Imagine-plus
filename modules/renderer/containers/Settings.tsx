@@ -22,6 +22,8 @@ import pkg from '../../../package.json'
 
 import './Settings.less'
 
+const isMac = navigator.platform.toLowerCase().includes('mac')
+
 const INPUT_EXTS: { ext: SupportedExt, label: string }[] = [
   { ext: SupportedExt.jpg, label: 'JPEG' },
   { ext: SupportedExt.png, label: 'PNG' },
@@ -31,6 +33,7 @@ const INPUT_EXTS: { ext: SupportedExt, label: string }[] = [
   { ext: SupportedExt.heic, label: 'HEIC' },
   { ext: SupportedExt.bmp, label: 'BMP' },
   { ext: SupportedExt.pdf, label: 'PDF' },
+  ...(isMac ? [{ ext: SupportedExt.raw, label: 'RAW' }] : []),
 ]
 
 const OUTPUT_EXTS: { ext: SupportedExt, label: string }[] = [

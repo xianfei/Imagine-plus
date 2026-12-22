@@ -12,6 +12,7 @@ extension SupportedExt {
         case .gif: return Color(red: 0.92, green: 0.74, blue: 0.18)
         case .bmp: return Color(red: 0.54, green: 0.60, blue: 0.70)
         case .pdf: return Color(red: 0.88, green: 0.28, blue: 0.28)
+        case .raw: return Color(red: 0.36, green: 0.68, blue: 0.88)
         }
     }
 }

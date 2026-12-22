@@ -86,6 +86,7 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
     if (
       (task.image.ext === SupportedExt.heic && task.image.url.endsWith('.heic'))
       || (task.image.ext === SupportedExt.pdf && task.image.url.endsWith('.pdf'))
+      || (task.image.ext === SupportedExt.raw && !task.image.url.endsWith('.1.png'))
     ) {
       return
     }

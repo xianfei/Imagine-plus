@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use md5::{Digest, Md5};
 
-use crate::types::{ImageFile, SaveType, SUPPORTED_EXTS};
+use crate::types::{ImageFile, SaveType, RAW_EXTS, SUPPORTED_EXTS};
 
 pub fn tmpdir() -> PathBuf {
     std::env::temp_dir().join("imagine")
@@ -22,6 +22,51 @@ pub fn get_file_path(id: &str, ext: &str) -> PathBuf {
 
 fn md5_hex(data: &[u8]) -> String {
     hex::encode(Md5::digest(data))
+}
+
+/// Stream a file through MD5 (64 KiB buffer) without loading multi-100 MB RAW files into RAM.
+fn md5_file(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Md5::new();
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+/// Check if an extension + header matches a camera RAW container.
+/// Compiled on all platforms so detection logic is unit-tested everywhere.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn sniff_raw_bytes(ext_lower: &str, header: &[u8]) -> bool {
+    if !RAW_EXTS.contains(&ext_lower) || header.len() < 4 {
+        return false;
+    }
+
+    // TIFF-based RAWs (DNG, CR2, NEF, ARW, PEF, SRW, ORF, RW2)
+    if header.starts_with(b"II*\0")
+        || header.starts_with(b"MM\0*")
+        || header.starts_with(b"IIRO")
+        || header.starts_with(b"IIU\0")
+    {
+        return true;
+    }
+
+    // Canon CR3 (ISO BMFF `ftypcrx `)
+    if header.len() >= 12 && &header[4..8] == b"ftyp" && &header[8..12] == b"crx " {
+        return true;
+    }
+
+    // Fujifilm RAF
+    if header.starts_with(b"FUJIFILMCCD-RAW") {
+        return true;
+    }
+
+    false
 }
 
 /// `infer` 0.16 only recognizes the 8-bit `heic` HEIF brand. Apple also
@@ -76,6 +121,17 @@ fn sniff_ext(path: &Path) -> Option<String> {
         .take(8192)
         .read_to_end(&mut header)
         .ok()?;
+
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            let ext_lower = ext.to_lowercase();
+            if sniff_raw_bytes(&ext_lower, &header) {
+                return Some("raw".to_string());
+            }
+        }
+    }
+
     sniff_bytes(&header)
 }
 
@@ -112,9 +168,34 @@ pub fn save_files_tmp(files: &[PathBuf]) -> Vec<ImageFile> {
 
     for file in files {
         let Some(ext) = sniff_ext(file) else { continue };
+        let path_str = file.to_string_lossy();
+
+        // Keep RAW files in place: avoid copying 60–100+ MB into tmpdir and
+        // preserve the real camera extension required by macOS ImageIO / sips.
+        if ext == "raw" {
+            let Ok(content_hash) = md5_file(file) else { continue };
+            let Ok(meta) = fs::metadata(file) else { continue };
+            let id = format!("{}{}", md5_hex(path_str.as_bytes()), content_hash);
+            let original = path_str.into_owned();
+            result.push(ImageFile {
+                id,
+                url: original.clone(),
+                size: meta.len(),
+                ext,
+                original_name: original.clone(),
+                source_preview_url: None,
+                preview_url: None,
+                poster_url: None,
+                page_index: None,
+                page_count: None,
+                source_id: None,
+                source_path: Some(original),
+            });
+            continue;
+        }
+
         let Ok(content) = fs::read(file) else { continue };
 
-        let path_str = file.to_string_lossy();
         let id = format!("{}{}", md5_hex(path_str.as_bytes()), md5_hex(&content));
         let size = content.len() as u64;
 
@@ -164,6 +245,7 @@ pub fn save_files_tmp(files: &[PathBuf]) -> Vec<ImageFile> {
                     page_index: Some(page_idx),
                     page_count: Some(count),
                     source_id: Some(id.clone()),
+                    source_path: None,
                 });
             }
             continue;
@@ -185,6 +267,7 @@ pub fn save_files_tmp(files: &[PathBuf]) -> Vec<ImageFile> {
             page_index: None,
             page_count: None,
             source_id: None,
+            source_path: None,
         });
     }
 
@@ -206,10 +289,13 @@ pub fn reext(filename: &str, ext: &str) -> String {
         Some("heif") if ext == "heic" => filename.to_string(),
         Some("apng") if ext == "png" => filename.to_string(),
         Some("avifs") if ext == "avif" => filename.to_string(),
-        Some(cur) if matches!(cur, "apng" | "avifs" | "heif") || SUPPORTED_EXTS.contains(&cur) => path
-            .with_extension(ext)
-            .to_string_lossy()
-            .into_owned(),
+        Some(cur)
+            if matches!(cur, "apng" | "avifs" | "heif")
+                || RAW_EXTS.contains(&cur)
+                || SUPPORTED_EXTS.contains(&cur) =>
+        {
+            path.with_extension(ext).to_string_lossy().into_owned()
+        }
         _ => format!("{filename}.{ext}"),
     }
 }
@@ -236,7 +322,30 @@ mod tests {
     }
 
     #[test]
+    fn recognizes_camera_raw_headers_and_rejects_fake_jpeg() {
+        use super::sniff_raw_bytes;
+
+        assert!(sniff_raw_bytes("dng", b"II*\0\x08\0\0\0"));
+        assert!(sniff_raw_bytes("cr2", b"II*\0\x10\0\0\0CR\x02\0"));
+        assert!(sniff_raw_bytes("nef", b"MM\0*\0\0\0\x08"));
+        assert!(sniff_raw_bytes("arw", b"II*\0\x08\0\0\0"));
+        assert!(sniff_raw_bytes("orf", b"IIRO\x08\0\0\0"));
+        assert!(sniff_raw_bytes("rw2", b"IIU\0\x18\0\0\0"));
+        assert!(sniff_raw_bytes("cr3", b"\0\0\0\x18ftypcrx \0\0\0\x01"));
+        assert!(sniff_raw_bytes("raf", b"FUJIFILMCCD-RAW 0201"));
+
+        // Plain JPEG disguised with a RAW extension must be rejected
+        assert!(!sniff_raw_bytes("arw", b"\xff\xd8\xff\xe0\0\x10JFIF"));
+        // Unsupported extension even with TIFF header must be rejected
+        assert!(!sniff_raw_bytes("tiff", b"II*\0\x08\0\0\0"));
+    }
+
+    #[test]
     fn reext_matches_ts_behavior() {
+        assert_eq!(reext("a/photo.ARW", "jpg"), "a/photo.jpg");
+        assert_eq!(reext("a/photo.CR3", "avif"), "a/photo.avif");
+        assert_eq!(reext("a/photo.DNG", "jpg"), "a/photo.jpg");
+        assert_eq!(reext("a/photo.NEF", "webp"), "a/photo.webp");
         assert_eq!(reext("a/photo.HEIF", "heic"), "a/photo.HEIF");
         assert_eq!(reext("a/photo.heif", "png"), "a/photo.png");
         assert_eq!(reext("a/photo.jpg", "jpg"), "a/photo.jpg");

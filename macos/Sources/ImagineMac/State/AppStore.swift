@@ -159,7 +159,7 @@ final class AppStore {
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = true
         panel.allowedContentTypes = [
-            .png, .jpeg, .webP, .gif, .heic, .bmp, .pdf, .folder,
+            .png, .jpeg, .webP, .gif, .heic, .bmp, .pdf, .rawImage, .folder,
             UTType("public.avif") ?? .image,
             UTType("public.heif") ?? .image,
         ]
@@ -217,9 +217,9 @@ final class AppStore {
         isAnimated: Bool
     ) -> OptimizeOptions {
         let sourceDefault = preferences.defaults(for: source)
-        let fallbackTarget: SupportedExt = source == .bmp ? .jpg : (source == .pdf ? .png : source)
+        let fallbackTarget: SupportedExt = (source == .bmp || source == .raw) ? .jpg : (source == .pdf ? .png : source)
         var exportExt = target ?? sourceDefault.exportExt ?? fallbackTarget
-        if exportExt == .bmp { exportExt = .jpg }
+        if exportExt == .bmp || exportExt == .raw { exportExt = .jpg }
         if exportExt == .pdf { exportExt = .png }
 
         // Keep animated format if user hasn't explicitly overridden target and default would drop animation

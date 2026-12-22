@@ -1,6 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-pub const SUPPORTED_EXTS: [&str; 8] = ["gif", "png", "jpg", "webp", "avif", "heic", "bmp", "pdf"];
+pub const SUPPORTED_EXTS: [&str; 9] = [
+    "gif", "png", "jpg", "webp", "avif", "heic", "bmp", "pdf", "raw",
+];
+
+pub const RAW_EXTS: [&str; 10] = [
+    "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw",
+];
 
 /// Mirror of `IImageFile` in modules/common/types.ts.
 /// `url` carries a plain absolute path; the frontend bridge converts it
@@ -25,6 +31,8 @@ pub struct ImageFile {
     pub page_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
 }
 
 /// Mirror of `IResizeOptions`.

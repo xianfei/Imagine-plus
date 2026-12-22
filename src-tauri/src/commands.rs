@@ -103,12 +103,26 @@ pub fn file_add(app: AppHandle, files: Vec<String>) {
 pub fn file_select(app: AppHandle) {
     let handle = app.clone();
 
+    #[cfg(target_os = "macos")]
+    let (filter_label, extensions): (&str, &[&str]) = (
+        "Images, PDF & RAW",
+        &[
+            "jpg", "jpeg", "png", "apng", "gif", "avif", "avifs", "webp", "heic", "heif", "bmp",
+            "pdf", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2", "pef", "srw",
+        ],
+    );
+    #[cfg(not(target_os = "macos"))]
+    let (filter_label, extensions): (&str, &[&str]) = (
+        "Images & PDF",
+        &[
+            "jpg", "jpeg", "png", "apng", "gif", "avif", "avifs", "webp", "heic", "heif", "bmp",
+            "pdf",
+        ],
+    );
+
     app.dialog()
         .file()
-        .add_filter(
-            "Images & PDF",
-            &["jpg", "jpeg", "png", "apng", "gif", "avif", "avifs", "webp", "heic", "heif", "bmp", "pdf"],
-        )
+        .add_filter(filter_label, extensions)
         .pick_files(move |paths| {
             if let Some(paths) = paths {
                 let list: Vec<String> = paths

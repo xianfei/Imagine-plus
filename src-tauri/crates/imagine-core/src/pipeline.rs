@@ -29,7 +29,7 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         .export_ext
         .clone()
         .unwrap_or_else(|| image_file.ext.clone());
-    if export_ext == "bmp" {
+    if export_ext == "bmp" || export_ext == "raw" {
         export_ext = "jpg".to_string();
     } else if export_ext == "pdf" {
         export_ext = "png".to_string();
@@ -60,11 +60,12 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         page_index: image_file.page_index,
         page_count: image_file.page_count,
         source_id: image_file.source_id.clone(),
+        source_path: None,
     };
 
-    // webviews cannot render HEIC: the decoded PNG intermediate doubles
+    // webviews cannot render HEIC or RAW: the decoded PNG intermediate doubles
     // as the source preview (same contract as the Electron backend)
-    let heic_preview: Option<PathBuf> = (image_file.ext == "heic")
+    let heic_preview: Option<PathBuf> = matches!(image_file.ext.as_str(), "heic" | "raw")
         .then(|| tmpdir().join(format!("{}.1.png", image_file.id)));
 
     // content-addressed cache hit: same input + options already encoded
@@ -87,6 +88,50 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
             dest.source_preview_url = Some(preview.to_string_lossy().into_owned());
         }
         return Ok(dest);
+    }
+
+    // RAW files are decoded on demand on macOS directly from their original path
+    // without loading or copying the full source into tmpdir first.
+    if image_file.ext == "raw" {
+        #[cfg(target_os = "macos")]
+        {
+            let raw_path = PathBuf::from(
+                image_file
+                    .source_path
+                    .as_deref()
+                    .unwrap_or(&image_file.original_name),
+            );
+            let inter = heic_preview.as_ref().unwrap();
+            if !inter.exists() {
+                native_decode::decode_to_png(&raw_path, inter)?;
+            }
+            dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
+            let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
+            let (buf, mut meta) = decode_image_bytes(&png_bytes, "png")?;
+            let keep_metadata = options.keep_metadata.unwrap_or(true);
+            if !keep_metadata {
+                meta.icc = None;
+                meta.exif = None;
+            }
+            let buf = if export_ext == "heic" {
+                apply_exif_orientation(buf, &png_bytes)
+            } else {
+                buf
+            };
+            let encoded = encode_buffer(buf, &export_ext, options, &meta)?;
+            if let Some(path) = &output_preview {
+                crate::heic::write_preview(&encoded, path).map_err(|e| e.to_string())?;
+            }
+            let mut temp = tempfile::NamedTempFile::new_in(tmpdir()).map_err(|e| e.to_string())?;
+            temp.write_all(&encoded).map_err(|e| e.to_string())?;
+            temp.persist(&dest_path).map_err(|e| e.to_string())?;
+            dest.size = encoded.len() as u64;
+            return Ok(dest);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            return Err("RAW decoding is only supported on macOS".into());
+        }
     }
 
     // Probe the original container before any platform still-image decoder
@@ -502,6 +547,7 @@ mod tests {
             page_index: None,
             page_count: None,
             source_id: None,
+            source_path: None,
         }
     }
 
@@ -646,6 +692,7 @@ mod tests {
             page_index: None,
             page_count: None,
             source_id: None,
+            source_path: None,
         };
 
         for run in 0..3 {
@@ -776,6 +823,7 @@ mod tests {
             page_index: None,
             page_count: None,
             source_id: None,
+            source_path: None,
         };
 
         let jpg = optimize(
@@ -874,6 +922,7 @@ mod tests {
             page_index: None,
             page_count: None,
             source_id: None,
+            source_path: None,
         };
         let jpg = optimize(
             &src,
@@ -980,6 +1029,32 @@ mod tests {
         assert!(rgba.get_pixel(80, 48)[3] > 245);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn raw_is_rejected_on_non_macos() {
+        let dir = tempfile::tempdir().unwrap();
+        let arw_path = dir.path().join("DSC00001.ARW");
+        fs::write(&arw_path, b"II*\0\x08\0\0\0").unwrap();
+        assert!(files::save_files_tmp(std::slice::from_ref(&arw_path)).is_empty());
+
+        let fake_raw = ImageFile {
+            id: "t-raw-nonmac".into(),
+            url: arw_path.to_string_lossy().into_owned(),
+            size: 8,
+            ext: "raw".into(),
+            original_name: arw_path.to_string_lossy().into_owned(),
+            source_preview_url: None,
+            preview_url: None,
+            poster_url: None,
+            page_index: None,
+            page_count: None,
+            source_id: None,
+            source_path: Some(arw_path.to_string_lossy().into_owned()),
+        };
+        let err = optimize(&fake_raw, &OptimizeOptions::default()).unwrap_err();
+        assert!(err.contains("macOS"), "unexpected error: {err}");
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn heic_input_via_imageio() {
@@ -1009,6 +1084,7 @@ mod tests {
             page_index: None,
             page_count: None,
             source_id: None,
+            source_path: None,
         };
 
         let options = OptimizeOptions {

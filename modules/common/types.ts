@@ -27,6 +27,7 @@ export enum SupportedExt {
   heic = 'heic',
   bmp = 'bmp',
   pdf = 'pdf',
+  raw = 'raw',
 }
 
 export const SupportedExtAlias: Record<string, SupportedExt> = {
@@ -99,6 +100,7 @@ export interface IImageFile {
   pageIndex?: number
   pageCount?: number
   sourceId?: string
+  sourcePath?: string
 }
 
 export interface IOptimizeOptions {
@@ -160,6 +162,7 @@ export interface IDefaultOptions {
   heic: IOptimizeOptions
   bmp: IOptimizeOptions
   pdf: IOptimizeOptions
+  raw: IOptimizeOptions
 }
 
 export type QualityMatrix = Partial<Record<SupportedExt, Partial<Record<SupportedExt, number>>>>

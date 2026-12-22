@@ -66,6 +66,13 @@ export const createOptimizeOptions = (ext: SupportedExt) => {
       })
       break
 
+    case SupportedExt.raw:
+      Object.assign(optimizeOptions, {
+        exportExt: SupportedExt.jpg,
+        quality: 80,
+      })
+      break
+
     default:
   }
 
@@ -338,6 +345,7 @@ export default handleActions<IState, any>({
       heic: createOptimizeOptions(SupportedExt.heic),
       bmp: createOptimizeOptions(SupportedExt.bmp),
       pdf: createOptimizeOptions(SupportedExt.pdf),
+      raw: createOptimizeOptions(SupportedExt.raw),
       ...(savedDefaultOptions || {}),
     },
     ...(savedOptions ? otherSavedOptions : {}),

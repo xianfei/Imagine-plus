@@ -31,7 +31,7 @@ class TargetTypeSelect extends PureComponent<ITargetTypeSelectProps, Empty> {
     const { className } = this.props
     let { targetExt } = this.props
 
-    if (targetExt === SupportedExt.bmp) {
+    if (targetExt === SupportedExt.bmp || targetExt === SupportedExt.raw) {
       targetExt = SupportedExt.jpg
     } else if (targetExt === SupportedExt.pdf) {
       targetExt = SupportedExt.png

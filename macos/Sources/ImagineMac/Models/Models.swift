@@ -10,6 +10,7 @@ enum SupportedExt: String, Codable, CaseIterable, Identifiable, Sendable {
     case heic
     case bmp
     case pdf
+    case raw
 
     var id: String { rawValue }
 
@@ -23,6 +24,7 @@ enum SupportedExt: String, Codable, CaseIterable, Identifiable, Sendable {
         case .heic: return "HEIC"
         case .bmp: return "BMP"
         case .pdf: return "PDF"
+        case .raw: return "RAW"
         }
     }
 
@@ -48,6 +50,7 @@ enum SupportedExt: String, Codable, CaseIterable, Identifiable, Sendable {
         case .heic: return .heic
         case .bmp: return .bmp
         case .pdf: return .pdf
+        case .raw: return .rawImage
         }
     }
 }
@@ -101,6 +104,7 @@ struct ImageFile: Codable, Equatable, Sendable {
     let pageIndex: Int?
     let pageCount: Int?
     let sourceId: String?
+    let sourcePath: String?
 
     var displayFileURL: URL {
         URL(fileURLWithPath: previewUrl ?? url)
@@ -147,6 +151,8 @@ struct OptimizeOptions: Codable, Equatable, Sendable {
             return OptimizeOptions(quality: 80, exportExt: .jpg)
         case .pdf:
             return OptimizeOptions(color: 128, exportExt: .png)
+        case .raw:
+            return OptimizeOptions(quality: 80, exportExt: .jpg)
         }
     }
 }
@@ -171,12 +177,12 @@ struct TaskItem: Identifiable, Equatable, Sendable {
 
     var exportExt: SupportedExt {
         if let configured = options.exportExt {
-            if configured == .bmp { return .jpg }
+            if configured == .bmp || configured == .raw { return .jpg }
             if configured == .pdf { return .png }
             return configured
         }
         switch image.ext {
-        case .bmp: return .jpg
+        case .bmp, .raw: return .jpg
         case .pdf: return .png
         default: return image.ext
         }
