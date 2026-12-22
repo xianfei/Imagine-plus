@@ -149,6 +149,7 @@ pub async fn optimize(
     let mut options = options;
     options.keep_metadata = Some(state.config.get_bool("keepmeta", true));
     options.progressive = Some(state.config.get_bool("progressive", true));
+    options.keep_10bit = Some(state.config.get_bool("keep10bit", true));
 
     tauri::async_runtime::spawn_blocking(move || pipeline::optimize(&image, &options))
         .await

@@ -5,10 +5,11 @@ use std::path::PathBuf;
 use image::RgbaImage;
 use md5::{Digest, Md5};
 
-use crate::animation::decode_avif_still;
+use crate::animation::{decode_avif_still, encode_avif_still_10bit};
 use crate::codecs;
+use crate::color::{self, PixelBuffer};
 use crate::files::{get_file_path, tmpdir};
-use crate::metadata::{self, Meta};
+use crate::metadata::{self, Cicp, Meta};
 #[cfg(target_os = "macos")]
 use crate::native_decode;
 use crate::types::{ImageFile, OptimizeOptions, ResizeOptions};
@@ -124,11 +125,18 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         crate::animation::encode(animation, &source_bytes, &image_file.ext, &export_ext, options, &meta)
             .map_err(|e| e.to_string())?
     } else if image_file.ext == "avif" {
-        let (rgba, raw_meta) = decode_avif_still(&source_bytes)?;
-        let meta = if keep_metadata { raw_meta } else { Meta::default() };
-        encode_still(rgba, &export_ext, options, &meta)?
+        let (buf, raw_meta) = decode_avif_still(&source_bytes)?;
+        let meta = if keep_metadata {
+            raw_meta
+        } else {
+            Meta {
+                cicp: raw_meta.cicp,
+                ..Default::default()
+            }
+        };
+        encode_buffer(buf, &export_ext, options, &meta)?
     } else if image_file.ext == "heic" {
-        let (rgba, raw_meta) = match crate::heic::decode_still(&source_bytes) {
+        let (buf, raw_meta) = match crate::heic::decode_still(&source_bytes) {
             Ok(decoded) => decoded,
             Err(heifer_err) => {
                 #[cfg(target_os = "macos")]
@@ -139,11 +147,7 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
                             .map_err(|sips_err| format!("{heifer_err}; sips fallback: {sips_err}"))?;
                     }
                     let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
-                    let meta = metadata::extract(&png_bytes);
-                    let rgba = image::load_from_memory(&png_bytes)
-                        .map_err(|e| e.to_string())?
-                        .into_rgba8();
-                    (rgba, meta)
+                    decode_image_bytes(&png_bytes, "png")?
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
@@ -153,30 +157,52 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         };
         if let Some(inter) = &heic_preview {
             if !inter.exists() {
-                crate::heic::write_rgba_preview(&rgba, raw_meta.icc.as_deref(), inter)
-                    .map_err(|e| e.to_string())?;
+                match &buf {
+                    PixelBuffer::Rgba8(rgba) => {
+                        crate::heic::write_rgba_preview(rgba, raw_meta.icc.as_deref(), inter)
+                            .map_err(|e| e.to_string())?;
+                    }
+                    PixelBuffer::Rgba16 {
+                        width,
+                        height,
+                        data,
+                        ..
+                    } => {
+                        let (preview_rgba, preview_icc) =
+                            color::convert_16bit_to_srgb8(*width, *height, data, &raw_meta, true);
+                        crate::heic::write_rgba_preview(
+                            &preview_rgba,
+                            preview_icc.as_deref(),
+                            inter,
+                        )
+                        .map_err(|e| e.to_string())?;
+                    }
+                }
             }
             dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
         }
-        let meta = if keep_metadata { raw_meta } else { Meta::default() };
-        encode_still(rgba, &export_ext, options, &meta)?
-    } else {
-        let meta = if keep_metadata || export_ext == "heic" {
-            metadata::extract(&source_bytes)
+        let meta = if keep_metadata {
+            raw_meta
         } else {
-            Meta::default()
-        };
-        let mut decoded = image::load_from_memory(&source_bytes).map_err(|e| e.to_string())?;
-        if export_ext == "heic" {
-            // HEIF stores upright pixels. Apply the source orientation even when stripping EXIF.
-            if let Some(orientation) = meta.exif.as_deref()
-                .and_then(image::metadata::Orientation::from_exif_chunk)
-            {
-                decoded.apply_orientation(orientation);
+            Meta {
+                cicp: raw_meta.cicp,
+                ..Default::default()
             }
+        };
+        encode_buffer(buf, &export_ext, options, &meta)?
+    } else {
+        let (buf, mut meta) = decode_image_bytes(&source_bytes, &image_file.ext)?;
+        if !keep_metadata {
+            meta.icc = None;
+            meta.exif = None;
         }
-        let meta = if keep_metadata { meta } else { Meta::default() };
-        encode_still(decoded.into_rgba8(), &export_ext, options, &meta)?
+        let buf = if export_ext == "heic" {
+            // HEIF stores upright pixels. Apply the source orientation even when stripping EXIF.
+            apply_exif_orientation(buf, &source_bytes)
+        } else {
+            buf
+        };
+        encode_buffer(buf, &export_ext, options, &meta)?
     };
 
     dest.poster_url =
@@ -190,6 +216,159 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
     dest.size = encoded.len() as u64;
 
     Ok(dest)
+}
+
+/// Read PNG `cICP` chunk via the `png` crate header (not exposed by `img-parts`).
+fn read_png_cicp(bytes: &[u8]) -> Option<Cicp> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let reader = decoder.read_info().ok()?;
+    let c = reader.info().coding_independent_code_points?;
+    let cicp = Cicp {
+        color_primaries: c.color_primaries,
+        transfer_characteristics: c.transfer_function,
+        matrix_coefficients: c.matrix_coefficients,
+        full_range: c.is_video_full_range_image,
+    };
+    cicp.is_specified().then_some(cicp)
+}
+
+fn decode_image_bytes(bytes: &[u8], ext: &str) -> Result<(PixelBuffer, Meta), String> {
+    let mut meta = metadata::extract(bytes);
+    if ext == "png" {
+        meta.cicp = read_png_cicp(bytes);
+    }
+
+    let decoded = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    let buf = match decoded {
+        image::DynamicImage::ImageLuma16(_)
+        | image::DynamicImage::ImageLumaA16(_)
+        | image::DynamicImage::ImageRgb16(_)
+        | image::DynamicImage::ImageRgba16(_) => {
+            let rgba16 = decoded.into_rgba16();
+            let (width, height) = rgba16.dimensions();
+            PixelBuffer::Rgba16 {
+                width,
+                height,
+                data: rgba16.into_raw(),
+                source_bit_depth: 16,
+            }
+        }
+        other => PixelBuffer::Rgba8(other.into_rgba8()),
+    };
+
+    Ok((buf, meta))
+}
+
+fn apply_exif_orientation(buf: PixelBuffer, source_bytes: &[u8]) -> PixelBuffer {
+    let meta = metadata::extract(source_bytes);
+    let Some(orientation) = meta
+        .exif
+        .as_deref()
+        .and_then(image::metadata::Orientation::from_exif_chunk)
+    else {
+        return buf;
+    };
+    match buf {
+        PixelBuffer::Rgba8(img) => {
+            let mut dyn_img = image::DynamicImage::ImageRgba8(img);
+            dyn_img.apply_orientation(orientation);
+            PixelBuffer::Rgba8(dyn_img.into_rgba8())
+        }
+        PixelBuffer::Rgba16 {
+            width,
+            height,
+            data,
+            source_bit_depth,
+        } => {
+            let Some(img) =
+                image::ImageBuffer::<image::Rgba<u16>, Vec<u16>>::from_raw(width, height, data)
+            else {
+                return PixelBuffer::Rgba16 {
+                    width,
+                    height,
+                    data: Vec::new(),
+                    source_bit_depth,
+                };
+            };
+            let mut dyn_img = image::DynamicImage::ImageRgba16(img);
+            dyn_img.apply_orientation(orientation);
+            let rotated = dyn_img.into_rgba16();
+            let (nw, nh) = rotated.dimensions();
+            PixelBuffer::Rgba16 {
+                width: nw,
+                height: nh,
+                data: rotated.into_raw(),
+                source_bit_depth,
+            }
+        }
+    }
+}
+
+pub(crate) fn encode_buffer(
+    mut buf: PixelBuffer,
+    export_ext: &str,
+    options: &OptimizeOptions,
+    meta: &Meta,
+) -> Result<Vec<u8>, String> {
+    if let Some(resize) = &options.resize {
+        if resize.enabled {
+            buf = color::resize_buffer(buf, resize)?;
+        }
+    }
+
+    let want_10bit = options.keep_10bit.unwrap_or(true) && buf.is_high_bit_depth();
+    match (buf, export_ext) {
+        (
+            PixelBuffer::Rgba16 {
+                width,
+                height,
+                data,
+                ..
+            },
+            "avif",
+        ) if want_10bit => {
+            let quality = options.quality.unwrap_or(50);
+            encode_avif_still_10bit(width, height, &data, quality, meta)
+        }
+        (
+            PixelBuffer::Rgba16 {
+                width,
+                height,
+                data,
+                ..
+            },
+            "heic",
+        ) if want_10bit => {
+            let quality = options.quality.unwrap_or(80);
+            crate::heic::encode_10bit(width, height, &data, quality, meta)
+        }
+        (
+            PixelBuffer::Rgba16 {
+                width,
+                height,
+                data,
+                ..
+            },
+            other,
+        ) => {
+            let target_supports_icc = matches!(other, "jpg" | "webp" | "png" | "heic");
+            let (rgba, preserved_icc) =
+                color::convert_16bit_to_srgb8(width, height, &data, meta, target_supports_icc);
+            let sdr_meta = Meta {
+                icc: preserved_icc,
+                exif: meta.exif.clone(),
+                cicp: None,
+            };
+            let mut opts_no_resize = options.clone();
+            opts_no_resize.resize = None;
+            encode_still(rgba, other, &opts_no_resize, &sdr_meta)
+        }
+        (PixelBuffer::Rgba8(rgba), other) => {
+            let mut opts_no_resize = options.clone();
+            opts_no_resize.resize = None;
+            encode_still(rgba, other, &opts_no_resize, meta)
+        }
+    }
 }
 
 pub(crate) fn encode_still(
@@ -230,7 +409,7 @@ pub(crate) fn encode_still(
             // AVIF cannot carry the ICC profile (ravif limitation): convert
             // the pixels to sRGB instead so colors still match the source
             if let Some(icc) = &meta.icc {
-                convert_to_srgb(&mut rgba, icc);
+                color::convert_rgba8_to_srgb(&mut rgba, icc);
             }
             codecs::encode_avif(&rgba, quality, meta.exif.as_deref())?
         }
@@ -240,26 +419,6 @@ pub(crate) fn encode_still(
     };
 
     Ok(encoded)
-}
-
-/// In-place ICC -> sRGB pixel conversion via qcms (Firefox's CMS).
-/// No-ops when the profile fails to parse or already is sRGB-like.
-fn convert_to_srgb(rgba: &mut RgbaImage, icc: &[u8]) {
-    let Some(input) = qcms::Profile::new_from_slice(icc, false) else {
-        return;
-    };
-    let output = qcms::Profile::new_sRGB();
-
-    let Some(transform) = qcms::Transform::new(
-        &input,
-        &output,
-        qcms::DataType::RGBA8,
-        qcms::Intent::Perceptual,
-    ) else {
-        return;
-    };
-
-    transform.apply(rgba.as_mut());
 }
 
 /// Port of `applyResize` in modules/optimizers/index.ts, on top of
@@ -577,6 +736,159 @@ mod tests {
                 assert_eq!(orientation, Some(image::metadata::Orientation::NoTransforms));
             }
         }
+    }
+
+    #[test]
+    fn hdr_pq_png_tone_maps_to_bright_sdr_jpg() {
+        let _ = fs::create_dir_all(tmpdir());
+        let (width, height) = (64u32, 64u32);
+        // PQ code value for 203 nits (SDR diffuse white) ≈ 0.580688 -> 38055 in 16-bit
+        let pq_203: u16 = 38_055;
+        let mut raw = Vec::with_capacity((width * height * 8) as usize);
+        for _ in 0..(width * height) {
+            for ch in [pq_203, pq_203, pq_203, 65_535u16] {
+                raw.extend_from_slice(&ch.to_be_bytes());
+            }
+        }
+
+        let mut png_bytes = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png_bytes, width, height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Sixteen);
+            let mut writer = encoder.write_header().unwrap();
+            // BT.2020 (9), PQ (16), RGB identity (0, required by PNG 3rd ed.), full-range (1)
+            writer.write_chunk(png::chunk::cICP, &[9, 16, 0, 1]).unwrap();
+            writer.write_image_data(&raw).unwrap();
+        }
+
+        let path = get_file_path("t-hdr-pq-src", "png");
+        fs::write(&path, &png_bytes).unwrap();
+        let src = ImageFile {
+            id: "t-hdr-pq-src".into(),
+            url: path.to_string_lossy().into_owned(),
+            size: png_bytes.len() as u64,
+            ext: "png".into(),
+            original_name: "/tmp/hdr.png".into(),
+            source_preview_url: None,
+            preview_url: None,
+            poster_url: None,
+            page_index: None,
+            page_count: None,
+            source_id: None,
+        };
+
+        let jpg = optimize(
+            &src,
+            &OptimizeOptions {
+                export_ext: Some("jpg".into()),
+                quality: Some(95),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let decoded = image::open(files::get_file_path(&jpg.id, "jpg")).unwrap().into_rgb8();
+        let px = decoded.get_pixel(32, 32).0;
+        assert!(
+            px[0] > 220 && px[1] > 220 && px[2] > 220,
+            "203-nit PQ white must tone-map to bright SDR white, got {px:?}"
+        );
+
+        // High-bit-depth PNG -> AVIF respects keep_10bit toggle.
+        let avif_10 = optimize(
+            &src,
+            &OptimizeOptions {
+                export_ext: Some("avif".into()),
+                quality: Some(70),
+                keep_10bit: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (buf_10, meta_10) = decode_avif_still(&fs::read(&avif_10.url).unwrap()).unwrap();
+        assert_eq!(buf_10.bit_depth(), 10);
+        assert_eq!(meta_10.cicp.map(|c| c.transfer_characteristics), Some(16));
+
+        let avif_8 = optimize(
+            &src,
+            &OptimizeOptions {
+                export_ext: Some("avif".into()),
+                quality: Some(70),
+                keep_10bit: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (buf_8, _) = decode_avif_still(&fs::read(&avif_8.url).unwrap()).unwrap();
+        assert_eq!(buf_8.bit_depth(), 8);
+    }
+
+    #[test]
+    fn heic_10bit_encode_decode_and_sdr_conversion() {
+        let _ = fs::create_dir_all(tmpdir());
+        let (width, height) = (64u32, 64u32);
+        let mut rgba16 = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let r = ((x * 65535) / (width - 1)) as u16;
+                let g = ((y * 65535) / (height - 1)) as u16;
+                let b = 32768u16;
+                rgba16.extend_from_slice(&[r, g, b, 65535]);
+            }
+        }
+        let cicp = Cicp {
+            color_primaries: 9,
+            transfer_characteristics: 18, // HLG
+            matrix_coefficients: 9,
+            full_range: true,
+        };
+        let heic_bytes = crate::heic::encode_10bit(
+            width,
+            height,
+            &rgba16,
+            85,
+            &Meta {
+                cicp: Some(cicp),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let (decoded_buf, decoded_meta) = crate::heic::decode_still(&heic_bytes).unwrap();
+        assert_eq!(decoded_buf.dimensions(), (64, 64));
+        assert_eq!(decoded_buf.bit_depth(), 10);
+        assert_eq!(decoded_meta.cicp.map(|c| c.transfer_characteristics), Some(18));
+
+        // Feed the 10-bit HLG HEIC through optimize -> JPG (8-bit SDR) and verify preview PNG.
+        let path = get_file_path("t-heic-10bit-src", "heic");
+        fs::write(&path, &heic_bytes).unwrap();
+        let src = ImageFile {
+            id: "t-heic-10bit-src".into(),
+            url: path.to_string_lossy().into_owned(),
+            size: heic_bytes.len() as u64,
+            ext: "heic".into(),
+            original_name: "/tmp/hlg10.heic".into(),
+            source_preview_url: None,
+            preview_url: None,
+            poster_url: None,
+            page_index: None,
+            page_count: None,
+            source_id: None,
+        };
+        let jpg = optimize(
+            &src,
+            &OptimizeOptions {
+                export_ext: Some("jpg".into()),
+                quality: Some(90),
+                keep_10bit: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(jpg.size > 0);
+        assert!(jpg.source_preview_url.is_some_and(|p| PathBuf::from(p).is_file()));
+        let out_jpg = image::open(files::get_file_path(&jpg.id, "jpg")).unwrap();
+        assert_eq!((out_jpg.width(), out_jpg.height()), (64, 64));
     }
 
     #[test]

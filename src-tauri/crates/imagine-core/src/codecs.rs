@@ -151,7 +151,8 @@ pub fn encode_avif(
 
     let mut encoder = ravif::Encoder::new()
         .with_quality(quality as f32)
-        .with_speed(4);
+        .with_speed(4)
+        .with_bit_depth(ravif::BitDepth::Eight);
 
     if let Some(exif) = exif {
         encoder = encoder.with_exif(exif.to_vec());

@@ -384,6 +384,7 @@ final class AppStore {
             var mutableOptions = task.options
             mutableOptions.keepMetadata = preferences.keepMetadata
             mutableOptions.progressive = preferences.progressive
+            mutableOptions.keep10bit = preferences.keep10bit
             let options = mutableOptions
             let image = task.image
             let taskID = task.id

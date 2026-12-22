@@ -116,6 +116,8 @@ export interface IOptimizeOptions {
 
   progressive?: boolean
 
+  keep10bit?: boolean
+
   resize?: IResizeOptions
 
   pdfDpi?: number

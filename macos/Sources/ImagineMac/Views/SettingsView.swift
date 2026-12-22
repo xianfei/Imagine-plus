@@ -64,6 +64,11 @@ private struct GeneralSettingsTab: View {
                         store.reoptimizeAllForGlobalSettings()
                     }
 
+                Toggle(l10n.keep10bitLabel, isOn: $store.preferences.keep10bit)
+                    .onChange(of: store.preferences.keep10bit) { _, _ in
+                        store.reoptimizeAllForGlobalSettings()
+                    }
+
                 Toggle(l10n.showSummaryLabel, isOn: $store.preferences.showOutputTotal)
 
                 Toggle(l10n.checkUpdatesOnLaunch, isOn: $store.preferences.checkUpdates)

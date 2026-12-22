@@ -52,6 +52,7 @@ export default {
   general: '通用',
   keep_metadata: '保留元数据（EXIF / ICC）',
   progressive_enc: '渐进式 JPEG / 交错 PNG',
+  keep_10bit: '高位深源图保留 10-bit 输出（AVIF / HEIC）',
   check_update: '启动时检查更新',
   language: '语言',
   language_auto: '跟随系统',

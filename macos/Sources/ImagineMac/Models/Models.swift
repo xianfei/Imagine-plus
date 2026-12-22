@@ -129,6 +129,7 @@ struct OptimizeOptions: Codable, Equatable, Sendable {
     var exportExt: SupportedExt?
     var keepMetadata: Bool?
     var progressive: Bool?
+    var keep10bit: Bool?
     var resize: ResizeOptions?
     var firstFrameOnly: Bool?
     var pdfDpi: Int?
@@ -237,6 +238,7 @@ struct AppPreferences: Codable, Equatable, Sendable {
     var concurrency: Int = 0 // 0 = auto (cores - 1)
     var keepMetadata: Bool = true
     var progressive: Bool = true
+    var keep10bit: Bool = true
     var showOutputTotal: Bool = true
     var checkUpdates: Bool = true
     var matrixEnabled: Bool = false
@@ -262,6 +264,7 @@ struct AppPreferences: Codable, Equatable, Sendable {
         concurrency = try c.decodeIfPresent(Int.self, forKey: .concurrency) ?? 0
         keepMetadata = try c.decodeIfPresent(Bool.self, forKey: .keepMetadata) ?? true
         progressive = try c.decodeIfPresent(Bool.self, forKey: .progressive) ?? true
+        keep10bit = try c.decodeIfPresent(Bool.self, forKey: .keep10bit) ?? true
         showOutputTotal = try c.decodeIfPresent(Bool.self, forKey: .showOutputTotal) ?? true
         checkUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkUpdates) ?? true
         matrixEnabled = try c.decodeIfPresent(Bool.self, forKey: .matrixEnabled) ?? false

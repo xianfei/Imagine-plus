@@ -352,6 +352,17 @@ function Settings(props: IProps & IDispatchProps) {
             </label>
           </div>
           <div className="settings-row">
+            <label htmlFor="keep-10bit">
+              <input
+                id="keep-10bit"
+                type="checkbox"
+                defaultChecked={storeget('keep10bit', true)}
+                onChange={(e) => storeset('keep10bit', e.target.checked)}
+              />
+              <span>{__('keep_10bit')}</span>
+            </label>
+          </div>
+          <div className="settings-row">
             <label>
               <input
                 type="checkbox"

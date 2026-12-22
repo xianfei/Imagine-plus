@@ -58,6 +58,8 @@ pub struct OptimizeOptions {
     pub pdf_dpi: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pdf_white_bg: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_10bit: Option<bool>,
 }
 
 /// Mirror of `IBackendState`, extended with localized menu labels so the

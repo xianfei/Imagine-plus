@@ -2315,9 +2315,9 @@ dependencies = [
  "libavif-sys",
  "log",
  "md-5",
+ "moxcms",
  "mozjpeg",
  "png 0.18.1",
- "qcms",
  "ravif",
  "rgb",
  "scopeguard",
@@ -3630,12 +3630,6 @@ name = "pxfm"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9d5207175643fe365c695fd1305b42d6092df342c55a9e9468fed7f65b6ad54f"
-
-[[package]]
-name = "qcms"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edecfcd5d755a5e5d98e24cf43113e7cdaec5a070edd0f6b250c03a573da30fa"
 
 [[package]]
 name = "quick-error"

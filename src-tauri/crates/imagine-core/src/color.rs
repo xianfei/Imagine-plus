@@ -1,0 +1,464 @@
+use fast_image_resize as fir;
+use image::RgbaImage;
+use img_parts::Bytes;
+use moxcms::{ColorProfile, Layout, TransformOptions};
+
+use crate::metadata::{Cicp, Meta};
+use crate::types::ResizeOptions;
+
+/// Decoded image pixels preserving either 8-bit or full 16-bit precision.
+pub enum PixelBuffer {
+    Rgba8(RgbaImage),
+    Rgba16 {
+        width: u32,
+        height: u32,
+        data: Vec<u16>,
+        source_bit_depth: u8,
+    },
+}
+
+impl PixelBuffer {
+    pub fn dimensions(&self) -> (u32, u32) {
+        match self {
+            Self::Rgba8(img) => img.dimensions(),
+            Self::Rgba16 { width, height, .. } => (*width, *height),
+        }
+    }
+
+    pub fn bit_depth(&self) -> u8 {
+        match self {
+            Self::Rgba8(_) => 8,
+            Self::Rgba16 {
+                source_bit_depth, ..
+            } => *source_bit_depth,
+        }
+    }
+
+    pub fn is_high_bit_depth(&self) -> bool {
+        matches!(self, Self::Rgba16 { .. })
+    }
+}
+
+/// Normalize an N-bit integer sample (e.g. 10-bit 0..=1023 or 12-bit 0..=4095)
+/// to full 16-bit range (0..=65535) via bit replication.
+pub fn sample_to_u16(val: u16, bit_depth: u8) -> u16 {
+    match bit_depth {
+        16 => val,
+        10 => {
+            let v = val & 0x03FF;
+            (v << 6) | (v >> 4)
+        }
+        12 => {
+            let v = val & 0x0FFF;
+            (v << 4) | (v >> 8)
+        }
+        8 => (val & 0x00FF) * 257,
+        d if d > 8 && d < 16 => {
+            let max = ((1u32 << d) - 1) as u32;
+            (((u32::from(val) & max) * 65535 + max / 2) / max) as u16
+        }
+        _ => val,
+    }
+}
+
+/// Downscale a 16-bit sample (0..=65535) to 10-bit (0..=1023) with rounding.
+pub fn u16_to_u10(val: u16) -> u16 {
+    ((u32::from(val) * 1023 + 32767) / 65535) as u16
+}
+
+/// Resize either an 8-bit or 16-bit pixel buffer with Lanczos3, preserving bit depth.
+pub fn resize_buffer(buf: PixelBuffer, resize: &ResizeOptions) -> Result<PixelBuffer, String> {
+    let (width, height) = buf.dimensions();
+    let value = resize.value.max(1);
+
+    let (new_width, new_height) = match resize.mode.as_str() {
+        "LONG_EDGE" => {
+            let long = width.max(height);
+            if long <= value {
+                return Ok(buf);
+            }
+            let scale = f64::from(value) / f64::from(long);
+            scaled_dims(width, height, scale)
+        }
+        "SHORT_EDGE" => {
+            let short = width.min(height);
+            if short <= value {
+                return Ok(buf);
+            }
+            let scale = f64::from(value) / f64::from(short);
+            scaled_dims(width, height, scale)
+        }
+        // SCALE: percentage
+        _ => {
+            let factor = f64::from(value) / 100.0;
+            if (factor - 1.0).abs() < f64::EPSILON {
+                return Ok(buf);
+            }
+            scaled_dims(width, height, factor)
+        }
+    };
+
+    if new_width == width && new_height == height {
+        return Ok(buf);
+    }
+
+    match buf {
+        PixelBuffer::Rgba8(rgba) => {
+            crate::codecs::resize(rgba, new_width, new_height).map(PixelBuffer::Rgba8)
+        }
+        PixelBuffer::Rgba16 {
+            width,
+            height,
+            data,
+            source_bit_depth,
+        } => {
+            let mut bytes = Vec::with_capacity(data.len() * 2);
+            for sample in data {
+                bytes.extend_from_slice(&sample.to_ne_bytes());
+            }
+            let src =
+                fir::images::Image::from_vec_u8(width, height, bytes, fir::PixelType::U16x4)
+                    .map_err(|e| e.to_string())?;
+            let mut dst = fir::images::Image::new(new_width, new_height, fir::PixelType::U16x4);
+            fir::Resizer::new()
+                .resize(
+                    &src,
+                    &mut dst,
+                    &fir::ResizeOptions::new()
+                        .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3)),
+                )
+                .map_err(|e| e.to_string())?;
+            let out_bytes = dst.into_vec();
+            let out_u16: Vec<u16> = out_bytes
+                .chunks_exact(2)
+                .map(|c| u16::from_ne_bytes([c[0], c[1]]))
+                .collect();
+            Ok(PixelBuffer::Rgba16 {
+                width: new_width,
+                height: new_height,
+                data: out_u16,
+                source_bit_depth,
+            })
+        }
+    }
+}
+
+fn scaled_dims(width: u32, height: u32, scale: f64) -> (u32, u32) {
+    (
+        ((f64::from(width) * scale).round() as u32).max(1),
+        ((f64::from(height) * scale).round() as u32).max(1),
+    )
+}
+
+/// In-place ICC -> sRGB conversion for 8-bit RGBA via `moxcms`.
+/// No-ops if the profile cannot be parsed or transformation fails.
+pub fn convert_rgba8_to_srgb(rgba: &mut RgbaImage, icc: &[u8]) {
+    let Ok(input) = ColorProfile::new_from_slice(icc) else {
+        return;
+    };
+    let output = ColorProfile::new_srgb();
+    let Ok(transform) = input.create_transform_8bit(
+        Layout::Rgba,
+        &output,
+        Layout::Rgba,
+        TransformOptions::default(),
+    ) else {
+        return;
+    };
+    let src = rgba.as_raw().to_vec();
+    let _ = transform.transform(&src, rgba.as_mut());
+}
+
+/// Convert a 16-bit RGBA buffer (potentially HDR PQ/HLG or wide-gamut SDR)
+/// to high-quality 8-bit sRGB RGBA with deterministic TPDF dithering to avoid
+/// gradient banding. Returns `(rgba8, preserved_icc)`.
+pub fn convert_16bit_to_srgb8(
+    width: u32,
+    height: u32,
+    data: &[u16],
+    meta: &Meta,
+    target_supports_icc: bool,
+) -> (RgbaImage, Option<Bytes>) {
+    if let Some(cicp) = meta.cicp.filter(|c| c.is_hdr()) {
+        return (hdr_16bit_to_srgb8(width, height, data, cicp), None);
+    }
+
+    // High-bit-depth SDR: preserve ICC when the target container supports it.
+    if target_supports_icc && meta.icc.is_some() {
+        return (dither_u16_to_u8(width, height, data), meta.icc.clone());
+    }
+
+    // Otherwise convert ICC or non-sRGB CICP primaries in 16-bit before dithering.
+    let src_profile = meta
+        .icc
+        .as_deref()
+        .and_then(|icc| ColorProfile::new_from_slice(icc).ok())
+        .or_else(|| {
+            let cp = meta.cicp?.color_primaries;
+            match cp {
+                12 => Some(ColorProfile::new_display_p3()),
+                9 => Some(ColorProfile::new_bt2020()),
+                _ => None,
+            }
+        });
+
+    if let Some(input) = src_profile {
+        let output = ColorProfile::new_srgb();
+        if let Ok(transform) = input.create_transform_16bit(
+            Layout::Rgba,
+            &output,
+            Layout::Rgba,
+            TransformOptions::default(),
+        ) {
+            let mut converted = data.to_vec();
+            if transform.transform(&converted.clone(), &mut converted).is_ok() {
+                return (dither_u16_to_u8(width, height, &converted), None);
+            }
+        }
+    }
+
+    (dither_u16_to_u8(width, height, data), None)
+}
+
+/// Deterministic triangular-PDF (TPDF) hash noise in [-0.5, 0.5] per pixel/channel.
+#[inline]
+fn tpdf_noise(x: u32, y: u32, c: u32) -> f32 {
+    let mut h1 = x
+        .wrapping_mul(374_761_393)
+        .wrapping_add(y.wrapping_mul(668_265_263))
+        .wrapping_add(c.wrapping_mul(2_147_483_647));
+    h1 = (h1 ^ (h1 >> 13)).wrapping_mul(1_274_126_177);
+    let u1 = ((h1 ^ (h1 >> 16)) as f32) * (1.0 / 4_294_967_295.0);
+
+    let mut h2 = h1.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+    h2 = (h2 ^ (h2 >> 13)).wrapping_mul(1_274_126_177);
+    let u2 = ((h2 ^ (h2 >> 16)) as f32) * (1.0 / 4_294_967_295.0);
+
+    (u1 - u2) * 0.5
+}
+
+fn dither_u16_to_u8(width: u32, height: u32, data: &[u16]) -> RgbaImage {
+    let mut out = Vec::with_capacity((width as usize) * (height as usize) * 4);
+    for y in 0..height {
+        let row_start = (y as usize) * (width as usize) * 4;
+        for x in 0..width {
+            let idx = row_start + (x as usize) * 4;
+            let r = (f32::from(data[idx]) * (255.0 / 65535.0) + tpdf_noise(x, y, 0))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let g = (f32::from(data[idx + 1]) * (255.0 / 65535.0) + tpdf_noise(x, y, 1))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let b = (f32::from(data[idx + 2]) * (255.0 / 65535.0) + tpdf_noise(x, y, 2))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let a = ((u32::from(data[idx + 3]) * 255 + 32767) / 65535) as u8;
+            out.extend_from_slice(&[r, g, b, a]);
+        }
+    }
+    RgbaImage::from_raw(width, height, out).expect("valid RGBA8 buffer")
+}
+
+/// SMPTE ST.2084 (PQ) EOTF returning normalized luminance relative to 10,000 nits.
+#[inline]
+fn pq_eotf(n: f32) -> f32 {
+    const M1: f32 = 2610.0 / 16384.0;
+    const M2: f32 = (2523.0 / 4096.0) * 128.0;
+    const C1: f32 = 3424.0 / 4096.0;
+    const C2: f32 = (2413.0 / 4096.0) * 32.0;
+    const C3: f32 = (2392.0 / 4096.0) * 32.0;
+
+    let v = n.max(0.0).powf(1.0 / M2);
+    let num = (v - C1).max(0.0);
+    let den = (C2 - C3 * v).max(1e-6);
+    (num / den).powf(1.0 / M1)
+}
+
+/// ARIB STD-B67 (HLG) inverse OETF.
+#[inline]
+fn hlg_inverse_oetf(e: f32) -> f32 {
+    const A: f32 = 0.178_832_77;
+    const B: f32 = 1.0 - 4.0 * A;
+    const C: f32 = 0.559_910_73; // 0.5 - A * ln(4 * A)
+
+    let e = e.max(0.0);
+    if e <= 0.5 {
+        (e * e) / 3.0
+    } else {
+        (((e - C) / A).exp() + B) / 12.0
+    }
+}
+
+/// sRGB OETF mapping linear [0, 1] -> display-encoded sRGB [0, 1].
+#[inline]
+fn srgb_oetf(x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    if x <= 0.003_130_8 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Convert linear RGB from source primaries (BT.2020 `cp=9`, Display P3 `cp=12`) to linear sRGB.
+#[inline]
+fn gamut_to_srgb(r: f32, g: f32, b: f32, color_primaries: u8) -> [f32; 3] {
+    match color_primaries {
+        // BT.2020 -> linear sRGB (Rec. 709)
+        9 => [
+            1.660_491 * r - 0.587_641 * g - 0.072_850 * b,
+            -0.124_550 * r + 1.132_900 * g - 0.008_349 * b,
+            -0.018_151 * r - 0.100_579 * g + 1.118_730 * b,
+        ],
+        // Display P3 -> linear sRGB
+        12 => [
+            1.224_940 * r - 0.224_940 * g,
+            -0.042_057 * r + 1.042_057 * g,
+            -0.019_638 * r - 0.078_636 * g + 1.098_274 * b,
+        ],
+        _ => [r, g, b],
+    }
+}
+
+/// Soft-knee luminance-preserving tone map:
+/// preserves SDR shadows and mid-tones 1:1 up to `KNEE = 0.75`, keeps SDR
+/// diffuse white (1.0) bright (~0.875 linear ≈ 240/255 sRGB), and smoothly
+/// compresses bright HDR highlights without harsh clipping or grey crushing.
+#[inline]
+fn tone_map_rgb(rgb: [f32; 3]) -> [f32; 3] {
+    const KNEE: f32 = 0.75;
+    let r = rgb[0].max(0.0);
+    let g = rgb[1].max(0.0);
+    let b = rgb[2].max(0.0);
+    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    if lum <= KNEE {
+        return [r.min(1.0), g.min(1.0), b.min(1.0)];
+    }
+    let excess = lum - KNEE;
+    let headroom = 1.0 - KNEE;
+    let mapped_lum = KNEE + headroom * (excess / (excess + headroom));
+    let scale = mapped_lum / lum;
+    [
+        (r * scale).clamp(0.0, 1.0),
+        (g * scale).clamp(0.0, 1.0),
+        (b * scale).clamp(0.0, 1.0),
+    ]
+}
+
+fn hdr_16bit_to_srgb8(width: u32, height: u32, data: &[u16], cicp: Cicp) -> RgbaImage {
+    // BT.2408 SDR reference diffuse white = 203 nits.
+    const PQ_SCALE: f32 = 10_000.0 / 203.0;
+    // HLG nominal 1000-nit peak display: diffuse white (75% HLG) scales to ~1.0.
+    const HLG_PEAK_SCALE: f32 = 1000.0 / 203.0;
+
+    let mut out = Vec::with_capacity((width as usize) * (height as usize) * 4);
+    for y in 0..height {
+        let row_start = (y as usize) * (width as usize) * 4;
+        for x in 0..width {
+            let idx = row_start + (x as usize) * 4;
+            let nr = f32::from(data[idx]) * (1.0 / 65535.0);
+            let ng = f32::from(data[idx + 1]) * (1.0 / 65535.0);
+            let nb = f32::from(data[idx + 2]) * (1.0 / 65535.0);
+
+            let (lr, lg, lb) = if cicp.is_pq() {
+                (
+                    pq_eotf(nr) * PQ_SCALE,
+                    pq_eotf(ng) * PQ_SCALE,
+                    pq_eotf(nb) * PQ_SCALE,
+                )
+            } else {
+                // HLG inverse OETF + BT.2100 OOTF (gamma = 1.2 for 1000-nit display)
+                let sr = hlg_inverse_oetf(nr);
+                let sg = hlg_inverse_oetf(ng);
+                let sb = hlg_inverse_oetf(nb);
+                let ys = (0.2627 * sr + 0.6780 * sg + 0.0593 * sb).max(0.0);
+                let ootf = if ys > 0.0 {
+                    ys.powf(0.2) * HLG_PEAK_SCALE
+                } else {
+                    0.0
+                };
+                (sr * ootf, sg * ootf, sb * ootf)
+            };
+
+            let srgb_lin = gamut_to_srgb(lr, lg, lb, cicp.color_primaries);
+            let mapped = tone_map_rgb(srgb_lin);
+
+            let r = (srgb_oetf(mapped[0]) * 255.0 + tpdf_noise(x, y, 0))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let g = (srgb_oetf(mapped[1]) * 255.0 + tpdf_noise(x, y, 1))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let b = (srgb_oetf(mapped[2]) * 255.0 + tpdf_noise(x, y, 2))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            let a = ((u32::from(data[idx + 3]) * 255 + 32767) / 65535) as u8;
+            out.extend_from_slice(&[r, g, b, a]);
+        }
+    }
+    RgbaImage::from_raw(width, height, out).expect("valid RGBA8 buffer")
+}
+
+/// Safely extract `colr` (`nclx`) CICP signaling from an ISO BMFF (HEIC/HEIF/AVIF) container.
+pub fn parse_isobmff_nclx(bytes: &[u8]) -> Option<Cicp> {
+    scan_boxes_for_nclx(bytes, 0)
+}
+
+fn scan_boxes_for_nclx(slice: &[u8], depth: u8) -> Option<Cicp> {
+    if depth > 6 {
+        return None;
+    }
+    let mut pos = 0usize;
+    while pos + 8 <= slice.len() {
+        let size32 = u32::from_be_bytes([slice[pos], slice[pos + 1], slice[pos + 2], slice[pos + 3]]);
+        let kind = &slice[pos + 4..pos + 8];
+        let (header, box_len) = if size32 == 1 {
+            if pos + 16 > slice.len() {
+                break;
+            }
+            let size64 = u64::from_be_bytes(slice[pos + 8..pos + 16].try_into().ok()?) as usize;
+            (16usize, size64)
+        } else if size32 == 0 {
+            (8usize, slice.len() - pos)
+        } else {
+            (8usize, size32 as usize)
+        };
+        if box_len < header || pos.saturating_add(box_len) > slice.len() {
+            break;
+        }
+        let body = &slice[pos + header..pos + box_len];
+        match kind {
+            b"colr" if body.len() >= 11 && &body[0..4] == b"nclx" => {
+                let cp = u16::from_be_bytes([body[4], body[5]]);
+                let tc = u16::from_be_bytes([body[6], body[7]]);
+                let mc = u16::from_be_bytes([body[8], body[9]]);
+                let full_range = (body[10] & 0x80) != 0;
+                if cp <= 255 && tc <= 255 && mc <= 255 {
+                    let cicp = Cicp {
+                        color_primaries: cp as u8,
+                        transfer_characteristics: tc as u8,
+                        matrix_coefficients: mc as u8,
+                        full_range,
+                    };
+                    if cicp.is_specified() {
+                        return Some(cicp);
+                    }
+                }
+            }
+            b"meta" if body.len() > 4 => {
+                // FullBox header: 4 bytes version+flags
+                if let Some(cicp) = scan_boxes_for_nclx(&body[4..], depth + 1) {
+                    return Some(cicp);
+                }
+            }
+            b"iprp" | b"ipco" => {
+                if let Some(cicp) = scan_boxes_for_nclx(body, depth + 1) {
+                    return Some(cicp);
+                }
+            }
+            _ => {}
+        }
+        pos += box_len;
+    }
+    None
+}

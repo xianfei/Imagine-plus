@@ -1,5 +1,6 @@
 pub mod animation;
 pub mod codecs;
+pub mod color;
 pub mod config_store;
 pub mod files;
 pub mod heic;

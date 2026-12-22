@@ -74,6 +74,7 @@ struct L10n: Sendable {
     var autoLabel: String { t("Auto", "自动") }
     var keepMetadataLabel: String { t("Preserve EXIF & ICC Metadata", "保留 EXIF 与 ICC 色彩配置") }
     var progressiveLabel: String { t("Progressive JPEG Encoding", "渐进式 JPEG 编码") }
+    var keep10bitLabel: String { t("Preserve 10-bit Output (AVIF / HEIC)", "高位深源图保留 10-bit 输出（AVIF / HEIC）") }
     var showSummaryLabel: String { t("Show Floating Savings Bar", "显示底部体积统计胶囊") }
     var checkUpdatesOnLaunch: String { t("Check for Updates Automatically", "启动时自动检查更新") }
     var checkForUpdatesNow: String { t("Check for Updates…", "检查更新…") }
