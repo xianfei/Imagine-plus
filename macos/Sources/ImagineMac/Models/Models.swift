@@ -105,6 +105,11 @@ struct ImageFile: Codable, Equatable, Sendable {
     let pageCount: Int?
     let sourceId: String?
     let sourcePath: String?
+    var isHdr: Bool?
+
+    var supportsHdr: Bool {
+        isHdr == true || ext == .raw
+    }
 
     var displayFileURL: URL {
         // macOS ImageIO decodes HEIC/HEIF natively with full 10-bit/HDR/GainMap support.
@@ -209,6 +214,10 @@ struct TaskItem: Identifiable, Equatable, Sendable {
 
     var displayImage: ImageFile {
         optimized ?? image
+    }
+
+    var supportsHdrPreview: Bool {
+        image.supportsHdr || (optimized?.supportsHdr ?? false)
     }
 }
 

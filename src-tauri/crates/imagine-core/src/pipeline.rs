@@ -172,6 +172,7 @@ fn optimize_impl(
         page_count: image_file.page_count,
         source_id: image_file.source_id.clone(),
         source_path: None,
+        is_hdr: None,
     };
 
     // webviews cannot render HEIC or RAW: the decoded PNG intermediate doubles
@@ -196,6 +197,13 @@ fn optimize_impl(
         let poster = crate::animation::poster_path(&dest.id);
         if poster.is_file() {
             dest.poster_url = Some(poster.to_string_lossy().into_owned());
+        }
+        if matches!(export_ext.as_str(), "avif" | "heic")
+            && (image_file.is_hdr == Some(true) || image_file.ext == "raw")
+        {
+            if let Ok(bytes) = fs::read(&dest_path) {
+                dest.is_hdr = color::probe_hdr_or_high_bit_depth(&bytes, &export_ext).then_some(true);
+            }
         }
         return Ok(dest);
     }
@@ -257,6 +265,7 @@ fn optimize_impl(
     if let Some(path) = &output_preview {
         crate::heic::write_preview(&encoded, path).map_err(|e| e.to_string())?;
     }
+    dest.is_hdr = color::probe_hdr_or_high_bit_depth(&encoded, &export_ext).then_some(true);
     let mut temp = tempfile::NamedTempFile::new_in(tmpdir()).map_err(|e| e.to_string())?;
     temp.write_all(&encoded).map_err(|e| e.to_string())?;
     temp.persist(&dest_path).map_err(|e| e.to_string())?;
@@ -786,6 +795,7 @@ mod tests {
             page_count: None,
             source_id: None,
             source_path: None,
+            is_hdr: None,
         }
     }
 
@@ -1044,6 +1054,7 @@ mod tests {
             page_count: None,
             source_id: None,
             source_path: None,
+            is_hdr: None,
         };
 
         for run in 0..3 {
@@ -1175,6 +1186,7 @@ mod tests {
             page_count: None,
             source_id: None,
             source_path: None,
+            is_hdr: Some(true),
         };
 
         let jpg = optimize(
@@ -1274,6 +1286,7 @@ mod tests {
             page_count: None,
             source_id: None,
             source_path: None,
+            is_hdr: Some(true),
         };
         let jpg = optimize(
             &src,
@@ -1447,6 +1460,7 @@ mod tests {
             page_count: None,
             source_id: None,
             source_path: None,
+            is_hdr: Some(true),
         };
 
         let avif_out = optimize(
@@ -1459,6 +1473,7 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(avif_out.is_hdr, Some(true));
         let (avif_buf, avif_meta) = decode_avif_still(&fs::read(&avif_out.url).unwrap()).unwrap();
         assert_eq!(avif_buf.bit_depth(), 10);
         assert_eq!(avif_meta.cicp.map(|c| c.color_primaries), Some(9));
@@ -1541,6 +1556,7 @@ mod tests {
             page_count: None,
             source_id: None,
             source_path: None,
+            is_hdr: Some(true),
         };
         let sdr_avif = optimize(
             &sdr_src,
@@ -1583,6 +1599,7 @@ mod tests {
             page_count: None,
             source_id: None,
             source_path: Some(arw_path.to_string_lossy().into_owned()),
+            is_hdr: Some(true),
         };
         let err = optimize(&fake_raw, &OptimizeOptions::default()).unwrap_err();
         assert!(err.contains("macOS"), "unexpected error: {err}");
@@ -1618,6 +1635,7 @@ mod tests {
             page_count: None,
             source_id: None,
             source_path: None,
+            is_hdr: None,
         };
 
         let options = OptimizeOptions {

@@ -205,6 +205,7 @@ mod tests {
             page_count: None,
             source_id: None,
             source_path: None,
+            is_hdr: None,
         }
     }
 

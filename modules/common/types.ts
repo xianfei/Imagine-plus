@@ -88,6 +88,8 @@ export interface IImageFile {
   previewUrl?: string
   /** Static first-frame preview, present for animated files. */
   posterUrl?: string
+  /** True when the image is RAW, >8-bit, or carries HDR / gain-map signaling. */
+  isHdr?: boolean
 
   /**
    * displayable preview of the source image for formats the webview

@@ -35,6 +35,8 @@ pub struct ImageFile {
     pub source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_hdr: Option<bool>,
 }
 
 /// Mirror of `IResizeOptions`.

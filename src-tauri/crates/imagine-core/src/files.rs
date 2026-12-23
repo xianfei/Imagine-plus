@@ -285,6 +285,7 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
             page_count: None,
             source_id: None,
             source_path: Some(original),
+            is_hdr: Some(true),
         }];
     }
 
@@ -345,6 +346,7 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
                 page_count: Some(count),
                 source_id: Some(id.clone()),
                 source_path: None,
+                is_hdr: None,
             });
         }
         return pages;
@@ -370,6 +372,7 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
         page_count: None,
         source_id: None,
         source_path: None,
+        is_hdr: crate::color::probe_hdr_or_high_bit_depth(&content, &ext).then_some(true),
     }]
 }
 
@@ -561,6 +564,7 @@ mod tests {
                 page_count: None,
                 source_id: None,
                 source_path: None,
+                is_hdr: None,
             },
             ImageFile {
                 id: "t-dup-save-b".into(),
@@ -575,6 +579,7 @@ mod tests {
                 page_count: None,
                 source_id: None,
                 source_path: None,
+                is_hdr: None,
             },
         ];
 

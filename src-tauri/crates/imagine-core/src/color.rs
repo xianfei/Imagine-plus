@@ -429,6 +429,109 @@ pub fn parse_isobmff_nclx(bytes: &[u8]) -> Option<Cicp> {
     scan_boxes_for_nclx(bytes, 0)
 }
 
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return false;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+fn scan_isobmff_hdr(slice: &[u8], depth: u8) -> bool {
+    if depth > 6 {
+        return false;
+    }
+    let mut pos = 0usize;
+    while pos + 8 <= slice.len() {
+        let size32 = u32::from_be_bytes([slice[pos], slice[pos + 1], slice[pos + 2], slice[pos + 3]]);
+        let kind = &slice[pos + 4..pos + 8];
+        let (header, box_len) = if size32 == 1 {
+            if pos + 16 > slice.len() {
+                break;
+            }
+            let Ok(size64_bytes) = slice[pos + 8..pos + 16].try_into() else {
+                break;
+            };
+            (16usize, u64::from_be_bytes(size64_bytes) as usize)
+        } else if size32 == 0 {
+            (8usize, slice.len() - pos)
+        } else {
+            (8usize, size32 as usize)
+        };
+        if box_len < header || pos.saturating_add(box_len) > slice.len() {
+            break;
+        }
+        let body = &slice[pos + header..pos + box_len];
+        match kind {
+            b"colr" if body.len() >= 11 && &body[0..4] == b"nclx" => {
+                let tc = u16::from_be_bytes([body[6], body[7]]);
+                if tc == 16 || tc == 18 {
+                    return true;
+                }
+            }
+            b"pixi" if body.len() >= 5 => {
+                let n = body[4] as usize;
+                if n > 0 && body.len() >= 5 + n && body[5..5 + n].iter().any(|&b| b > 8) {
+                    return true;
+                }
+            }
+            b"av1C" if body.len() >= 3 && (body[0] & 0x80) != 0 && (body[2] & 0x40) != 0 => {
+                return true;
+            }
+            b"hvcC"
+                if body.len() >= 19
+                    && body[0] == 1
+                    && ((body[17] & 0x07) > 0 || (body[18] & 0x07) > 0) =>
+            {
+                return true;
+            }
+            b"tmap" => return true,
+            b"auxC" if body.len() > 4 && contains_ascii_ignore_case(&body[4..], b"hdrgainmap") => {
+                return true;
+            }
+            b"meta" if body.len() > 4 => {
+                if scan_isobmff_hdr(&body[4..], depth + 1) {
+                    return true;
+                }
+            }
+            b"iprp" | b"ipco" => {
+                if scan_isobmff_hdr(body, depth + 1) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        pos += box_len;
+    }
+    false
+}
+
+/// Fast header-only check for HDR, gain-map, RAW, or >8-bit image content.
+pub fn probe_hdr_or_high_bit_depth(bytes: &[u8], ext: &str) -> bool {
+    match ext {
+        "raw" => true,
+        "png" => {
+            let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+            let Ok(reader) = decoder.read_info() else {
+                return false;
+            };
+            let info = reader.info();
+            info.bit_depth == png::BitDepth::Sixteen
+                || info
+                    .coding_independent_code_points
+                    .is_some_and(|c| c.transfer_function == 16 || c.transfer_function == 18)
+        }
+        "heic" | "avif" => scan_isobmff_hdr(bytes, 0),
+        "jpg" => {
+            let head = &bytes[..bytes.len().min(65_536)];
+            contains_ascii_ignore_case(head, b"hdrgainmap")
+                || contains_ascii_ignore_case(head, b"hdrgm:version")
+        }
+        _ => false,
+    }
+}
+
 fn scan_boxes_for_nclx(slice: &[u8], depth: u8) -> Option<Cicp> {
     if depth > 6 {
         return None;
@@ -816,5 +919,110 @@ mod tests {
         let pq_4x = pq_oetf(4.0 * SCALE);
         assert!(pq_4x > pq_white);
         assert!((pq_eotf(pq_4x) / SCALE - 4.0).abs() < 1e-2);
+    }
+
+    fn make_box(kind: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(8 + body.len());
+        out.extend_from_slice(&((8 + body.len()) as u32).to_be_bytes());
+        out.extend_from_slice(kind);
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn make_isobmff(prop: Vec<u8>) -> Vec<u8> {
+        let ipco = make_box(b"ipco", &prop);
+        let iprp = make_box(b"iprp", &ipco);
+        let mut meta_body = vec![0u8; 4]; // FullBox header
+        meta_body.extend_from_slice(&iprp);
+        make_box(b"meta", &meta_body)
+    }
+
+    #[test]
+    fn probe_hdr_or_high_bit_depth_detects_formats_and_boxes() {
+        assert!(super::probe_hdr_or_high_bit_depth(&[], "raw"));
+        assert!(!super::probe_hdr_or_high_bit_depth(&[], "pdf"));
+        assert!(!super::probe_hdr_or_high_bit_depth(&[], "webp"));
+        assert!(!super::probe_hdr_or_high_bit_depth(&[], "gif"));
+        assert!(!super::probe_hdr_or_high_bit_depth(&[], "bmp"));
+
+        // 8-bit PNG -> false
+        let mut png8 = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png8, 2, 2);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&[255u8; 16]).unwrap();
+        }
+        assert!(!super::probe_hdr_or_high_bit_depth(&png8, "png"));
+
+        // 16-bit PNG -> true
+        let mut png16 = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png16, 2, 2);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Sixteen);
+            let mut w = enc.write_header().unwrap();
+            w.write_image_data(&[0u8; 32]).unwrap();
+        }
+        assert!(super::probe_hdr_or_high_bit_depth(&png16, "png"));
+
+        // 8-bit PNG with PQ cICP -> true
+        let mut png_pq = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png_pq, 2, 2);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut w = enc.write_header().unwrap();
+            w.write_chunk(png::chunk::cICP, &[9, 16, 0, 1]).unwrap();
+            w.write_image_data(&[255u8; 16]).unwrap();
+        }
+        assert!(super::probe_hdr_or_high_bit_depth(&png_pq, "png"));
+
+        // JPEG plain vs gain-map XMP
+        assert!(!super::probe_hdr_or_high_bit_depth(b"\xff\xd8\xff\xe0plain", "jpg"));
+        assert!(super::probe_hdr_or_high_bit_depth(
+            b"\xff\xd8\xff\xe1<x:xmp hdrgm:Version=\"1.0\"/>",
+            "jpg"
+        ));
+
+        // ISOBMFF av1C 8-bit vs 10-bit
+        let av1c_8 = make_isobmff(make_box(b"av1C", &[0x81, 0x00, 0x00, 0x00]));
+        let av1c_10 = make_isobmff(make_box(b"av1C", &[0x81, 0x00, 0x40, 0x00]));
+        assert!(!super::probe_hdr_or_high_bit_depth(&av1c_8, "avif"));
+        assert!(super::probe_hdr_or_high_bit_depth(&av1c_10, "avif"));
+
+        // ISOBMFF hvcC 8-bit vs 10-bit
+        let mut hvcc_body_8 = vec![0u8; 23];
+        hvcc_body_8[0] = 1;
+        let mut hvcc_body_10 = hvcc_body_8.clone();
+        hvcc_body_10[17] = 2; // bitDepthLumaMinus8 = 2 (10-bit)
+        assert!(!super::probe_hdr_or_high_bit_depth(
+            &make_isobmff(make_box(b"hvcC", &hvcc_body_8)),
+            "heic"
+        ));
+        assert!(super::probe_hdr_or_high_bit_depth(
+            &make_isobmff(make_box(b"hvcC", &hvcc_body_10)),
+            "heic"
+        ));
+
+        // ISOBMFF pixi 10-bit
+        let pixi_10 = make_isobmff(make_box(b"pixi", &[0, 0, 0, 0, 3, 10, 10, 10]));
+        assert!(super::probe_hdr_or_high_bit_depth(&pixi_10, "heic"));
+
+        // ISOBMFF PQ colr(nclx)
+        let pq_nclx = make_isobmff(make_box(
+            b"colr",
+            &[b'n', b'c', b'l', b'x', 0, 9, 0, 16, 0, 9, 0x80],
+        ));
+        assert!(super::probe_hdr_or_high_bit_depth(&pq_nclx, "avif"));
+
+        // ISOBMFF Apple auxC hdrgainmap
+        let mut auxc_body = vec![0u8; 4];
+        auxc_body.extend_from_slice(b"urn:com:apple:photo:2020:aux:hdrgainmap\0");
+        assert!(super::probe_hdr_or_high_bit_depth(
+            &make_isobmff(make_box(b"auxC", &auxc_body)),
+            "heic"
+        ));
     }
 }

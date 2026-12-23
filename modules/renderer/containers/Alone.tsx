@@ -129,21 +129,24 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
       image, options, status,
     } = task
     const exportExt = options.exportExt || image.ext
+    const showHdrToggle = Boolean(image.isHdr || image.ext === SupportedExt.raw || task.optimized?.isHdr)
 
     return (
       <div>
         { status === TaskStatus.PROCESSING || status === TaskStatus.PENDING
           ? <Icon className="-spin" name="color" />
           : null}
-        <button
-          type="button"
-          className={classnames('paper hdr-toggle', { '-active': hdrPreview })}
-          title={__('hdr_preview_toggle')}
-          aria-pressed={hdrPreview}
-          onClick={() => onToggleHdrPreview(!hdrPreview)}
-        >
-          HDR
-        </button>
+        { showHdrToggle && (
+          <button
+            type="button"
+            className={classnames('paper hdr-toggle', { '-active': hdrPreview })}
+            title={__('hdr_preview_toggle')}
+            aria-pressed={hdrPreview}
+            onClick={() => onToggleHdrPreview(!hdrPreview)}
+          >
+            HDR
+          </button>
+        )}
         <SizeReduce task={task} />
         <div className="paper alone-options">
           <TargetTypeSelect

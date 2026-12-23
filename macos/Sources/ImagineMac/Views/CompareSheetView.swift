@@ -184,7 +184,7 @@ struct CompareSheetView: View {
                         url: beforeURL,
                         paused: task.previewPaused,
                         maxPixelDimension: viewerDimension,
-                        hdrEnabled: store.preferences.hdrPreview,
+                        hdrEnabled: task.image.supportsHdr && store.preferences.hdrPreview,
                         dynamicRange: .high,
                         highPriority: true,
                         contentMode: .fit,
@@ -197,7 +197,7 @@ struct CompareSheetView: View {
                         url: afterURL,
                         paused: task.previewPaused,
                         maxPixelDimension: viewerDimension,
-                        hdrEnabled: store.preferences.hdrPreview,
+                        hdrEnabled: afterFile.supportsHdr && store.preferences.hdrPreview,
                         dynamicRange: .high,
                         highPriority: true,
                         contentMode: .fit,
@@ -212,7 +212,7 @@ struct CompareSheetView: View {
                             url: afterURL,
                             paused: task.previewPaused,
                             maxPixelDimension: viewerDimension,
-                            hdrEnabled: store.preferences.hdrPreview,
+                            hdrEnabled: afterFile.supportsHdr && store.preferences.hdrPreview,
                             dynamicRange: .high,
                             highPriority: true,
                             contentMode: .fit,
@@ -225,7 +225,7 @@ struct CompareSheetView: View {
                             url: beforeURL,
                             paused: task.previewPaused,
                             maxPixelDimension: viewerDimension,
-                            hdrEnabled: store.preferences.hdrPreview,
+                            hdrEnabled: task.image.supportsHdr && store.preferences.hdrPreview,
                             dynamicRange: .high,
                             highPriority: true,
                             contentMode: .fit
@@ -322,21 +322,23 @@ struct CompareSheetView: View {
                         .glassEffectID("res-pill", in: dockGlassNS)
                     }
 
-                    Button {
-                        store.preferences.hdrPreview.toggle()
-                    } label: {
-                        Text("HDR")
-                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                            .foregroundStyle(store.preferences.hdrPreview ? Color.orange : Color.secondary)
-                            .lineLimit(1)
-                            .fixedSize()
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 7)
+                    if task.supportsHdrPreview {
+                        Button {
+                            store.preferences.hdrPreview.toggle()
+                        } label: {
+                            Text("HDR")
+                                .font(.system(size: 11, weight: .bold, design: .rounded))
+                                .foregroundStyle(store.preferences.hdrPreview ? Color.orange : Color.secondary)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 7)
+                        }
+                        .buttonStyle(.plain)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .glassEffectID("hdr-pill", in: dockGlassNS)
+                        .help(l10n.hdrPreviewLabel)
                     }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                    .glassEffectID("hdr-pill", in: dockGlassNS)
-                    .help(l10n.hdrPreviewLabel)
                 }
 
                 Spacer()
