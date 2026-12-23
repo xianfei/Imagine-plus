@@ -102,6 +102,7 @@ class TaskView extends PureComponent<ITaskProps & ITaskDispatchProps, Empty> {
           <img
             src={previewUrl(destImage, task.previewPaused)}
             loading="lazy"
+            decoding="async"
             alt="Loading..."
           />
           <AnimationBadge task={task} playable={!!destImage.posterUrl} />

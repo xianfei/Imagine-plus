@@ -20,8 +20,10 @@ export default class JobRunner {
   private store?: Store<IState>
 
   trigger = debounce(() => {
-    if (this.runningNum >= maxRunningNum()) return
-    this.start()
+    const limit = maxRunningNum()
+    while (this.runningNum < limit && this.pickPendingTask()) {
+      this.start()
+    }
   }, 100)
 
   watch(store: Store<IState>) {

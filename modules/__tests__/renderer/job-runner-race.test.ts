@@ -177,3 +177,18 @@ test('a current failure is reported and can be retried', async () => {
   await finish(encodes[1])
   expect(store.getState().tasks[0].status).toBe(TaskStatus.DONE)
 })
+
+test('fills all concurrency slots immediately after a single debounce', async () => {
+  saveSettings({ concurrency: 4 })
+  const store = createStore()
+  new JobRunner().watch(store)
+  store.dispatch(actions.taskAdd(Array.from({ length: 5 }, (_, index) => makeImage(`batch-${index}`))))
+
+  jest.advanceTimersByTime(100)
+  expect(encodes).toHaveLength(4)
+
+  await finish(encodes[0])
+  expect(encodes).toHaveLength(5)
+  for (const encode of encodes.slice(1)) await finish(encode)
+  expect(store.getState().tasks.every((task) => task.status === TaskStatus.DONE)).toBe(true)
+})

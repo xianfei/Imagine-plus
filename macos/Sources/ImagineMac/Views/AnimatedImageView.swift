@@ -196,6 +196,13 @@ final class ImageSequenceCache: @unchecked Sendable {
         return c
     }()
 
+    private let viewerCache: NSCache<NSString, Box> = {
+        let c = NSCache<NSString, Box>()
+        c.countLimit = 6
+        c.totalCostLimit = 256 * 1024 * 1024
+        return c
+    }()
+
     final class Box {
         let sequence: DecodedImageSequence
         init(_ sequence: DecodedImageSequence) {
@@ -207,16 +214,29 @@ final class ImageSequenceCache: @unchecked Sendable {
         "\(url.path)#\(maxPixelDimension ?? 0)#\(hdrEnabled ? "hdr" : "sdr")" as NSString
     }
 
-    func get(url: URL, maxPixelDimension: Int?, hdrEnabled: Bool) -> DecodedImageSequence? {
-        cache.object(forKey: key(url: url, maxPixelDimension: maxPixelDimension, hdrEnabled: hdrEnabled))?.sequence
+    func get(
+        url: URL,
+        maxPixelDimension: Int?,
+        hdrEnabled: Bool,
+        highPriority: Bool = false
+    ) -> DecodedImageSequence? {
+        let target = highPriority ? viewerCache : cache
+        return target.object(forKey: key(url: url, maxPixelDimension: maxPixelDimension, hdrEnabled: hdrEnabled))?.sequence
     }
 
-    func set(_ sequence: DecodedImageSequence, url: URL, maxPixelDimension: Int?, hdrEnabled: Bool) {
+    func set(
+        _ sequence: DecodedImageSequence,
+        url: URL,
+        maxPixelDimension: Int?,
+        hdrEnabled: Bool,
+        highPriority: Bool = false
+    ) {
+        let target = highPriority ? viewerCache : cache
         let bytesPerPixel = hdrEnabled ? 8 : 4
         let approxBytes = sequence.frames.reduce(0) { acc, img in
             acc + img.width * img.height * bytesPerPixel
         }
-        cache.setObject(
+        target.setObject(
             Box(sequence),
             forKey: key(url: url, maxPixelDimension: maxPixelDimension, hdrEnabled: hdrEnabled),
             cost: max(approxBytes, 1024)
@@ -252,7 +272,8 @@ struct NativeImageView: View {
         if let cached = ImageSequenceCache.shared.get(
             url: url,
             maxPixelDimension: maxPixelDimension,
-            hdrEnabled: hdrEnabled
+            hdrEnabled: hdrEnabled,
+            highPriority: highPriority
         ) {
             return cached
         }
@@ -288,7 +309,8 @@ struct NativeImageView: View {
             if let cached = ImageSequenceCache.shared.get(
                 url: key.url,
                 maxPixelDimension: maxPixelDimension,
-                hdrEnabled: key.hdrEnabled
+                hdrEnabled: key.hdrEnabled,
+                highPriority: highPriority
             ) {
                 sequence = cached
                 loadedKey = key
@@ -306,14 +328,13 @@ struct NativeImageView: View {
             guard !Task.isCancelled else { return }
 
             if let loaded {
-                if !highPriority {
-                    ImageSequenceCache.shared.set(
-                        loaded,
-                        url: key.url,
-                        maxPixelDimension: maxDim,
-                        hdrEnabled: key.hdrEnabled
-                    )
-                }
+                ImageSequenceCache.shared.set(
+                    loaded,
+                    url: key.url,
+                    maxPixelDimension: maxDim,
+                    hdrEnabled: key.hdrEnabled,
+                    highPriority: highPriority
+                )
                 sequence = loaded
                 loadedKey = key
                 onLoadedSize?(loaded.pixelSize)
