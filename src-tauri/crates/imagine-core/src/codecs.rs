@@ -60,6 +60,15 @@ fn to_rgb_flat(rgba: &RgbaImage) -> Vec<u8> {
 /// MozJPEG encode — the same encoder sharp uses with `mozjpeg: true`
 /// (trellis quantisation etc. are mozjpeg defaults), progressive optional.
 pub fn encode_jpeg(rgba: &RgbaImage, quality: u8, progressive: bool) -> Result<Vec<u8>, String> {
+    encode_jpeg_photo(rgba, quality, progressive, false)
+}
+
+pub(crate) fn encode_jpeg_photo(
+    rgba: &RgbaImage,
+    quality: u8,
+    progressive: bool,
+    reduced_depth: bool,
+) -> Result<Vec<u8>, String> {
     let (width, height) = rgba.dimensions();
     let rgb = to_rgb_flat(rgba);
 
@@ -67,6 +76,21 @@ pub fn encode_jpeg(rgba: &RgbaImage, quality: u8, progressive: bool) -> Result<V
         let mut comp = mozjpeg::Compress::new(mozjpeg::ColorSpace::JCS_RGB);
         comp.set_size(width as usize, height as usize);
         comp.set_quality(quality as f32);
+        // Reserve more precision for block averages and slow gradients,
+        // while keeping the selected quality for high-frequency detail.
+        if reduced_depth && quality > 60 && quality < 100 {
+            let q = f32::from(quality);
+            let boost = ((q - 60.0) * 0.24).min((100.0 - q) * 0.4);
+            let table = mozjpeg::qtable::NRobidoux.scaled(q + boost, q);
+            comp.set_luma_qtable(&table);
+            comp.set_chroma_qtable(&table);
+        }
+        // High-depth → JPEG: retain vertical chroma at photo quality and
+        // full chroma at high quality. Ordinary 8-bit recompression is unchanged.
+        if reduced_depth && quality >= 85 {
+            let sampling = if quality >= 93 { (1, 1) } else { (2, 1) };
+            comp.set_chroma_sampling_pixel_sizes(sampling, sampling);
+        }
         comp.set_optimize_coding(true);
         if progressive {
             comp.set_progressive_mode();

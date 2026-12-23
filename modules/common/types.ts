@@ -122,6 +122,7 @@ export interface IOptimizeOptions {
   progressive?: boolean
 
   keep10bit?: boolean
+  vividHdr?: boolean
 
   resize?: IResizeOptions
 
@@ -177,6 +178,7 @@ export interface IOutputPreferences {
   pdfDpi?: number
   pdfWhiteBg?: boolean
   hdrPreview?: boolean
+  vividHdr?: boolean
 }
 
 export interface IGlobals {

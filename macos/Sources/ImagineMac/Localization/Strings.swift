@@ -75,6 +75,9 @@ struct L10n: Sendable {
     var keepMetadataLabel: String { t("Preserve EXIF & ICC Metadata", "保留 EXIF 与 ICC 色彩配置") }
     var progressiveLabel: String { t("Progressive JPEG Encoding", "渐进式 JPEG 编码") }
     var keep10bitLabel: String { t("Preserve 10-bit Output (AVIF / HEIC)", "高位深源图保留 10-bit 输出（AVIF / HEIC）") }
+    var hdrMappingLabel: String { t("HDR / RAW to SDR", "HDR / RAW 转 SDR") }
+    var hdrNatural: String { t("Natural highlights", "自然高光") }
+    var hdrVivid: String { t("Preserve more highlight color", "保留更多高光色彩") }
     var hdrPreviewLabel: String { t("Enable HDR Preview (EDR)", "启用软件内 HDR 预览（EDR）") }
     var showSummaryLabel: String { t("Show Floating Savings Bar", "显示底部体积统计胶囊") }
     var checkUpdatesOnLaunch: String { t("Check for Updates Automatically", "启动时自动检查更新") }

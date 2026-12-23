@@ -183,7 +183,7 @@ pub fn convert_rgba8_to_srgb(rgba: &mut RgbaImage, icc: &[u8]) {
 }
 
 /// Convert a 16-bit RGBA buffer (potentially HDR PQ/HLG or wide-gamut SDR)
-/// to high-quality 8-bit sRGB RGBA with deterministic TPDF dithering to avoid
+/// to high-quality 8-bit sRGB RGBA with deterministic dithering to avoid
 /// gradient banding. Returns `(rgba8, preserved_icc)`.
 pub fn convert_16bit_to_srgb8(
     width: u32,
@@ -192,13 +192,43 @@ pub fn convert_16bit_to_srgb8(
     meta: &Meta,
     target_supports_icc: bool,
 ) -> (RgbaImage, Option<Bytes>) {
+    render_sdr(
+        width,
+        height,
+        data,
+        meta,
+        target_supports_icc,
+        SdrRender::default(),
+    )
+}
+
+/// Only applied at the high-depth → 8-bit boundary. RAW decoding and HDR
+/// previews/exports keep their original headroom, independently of this choice.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct SdrRender {
+    pub raw: bool,
+    pub vivid: bool,
+    pub jpeg: bool,
+}
+
+pub(crate) fn render_sdr(
+    width: u32,
+    height: u32,
+    data: &[u16],
+    meta: &Meta,
+    target_supports_icc: bool,
+    render: SdrRender,
+) -> (RgbaImage, Option<Bytes>) {
     if let Some(cicp) = meta.cicp.filter(|c| c.is_hdr()) {
-        return (hdr_16bit_to_srgb8(width, height, data, cicp), None);
+        return (hdr_16bit_to_srgb8(width, height, data, cicp, render), None);
     }
 
     // High-bit-depth SDR: preserve ICC when the target container supports it.
     if target_supports_icc && meta.icc.is_some() {
-        return (dither_u16_to_u8(width, height, data), meta.icc.clone());
+        return (
+            dither_u16_to_u8(width, height, data, render.jpeg),
+            meta.icc.clone(),
+        );
     }
 
     // Otherwise convert ICC or non-sRGB CICP primaries in 16-bit before dithering.
@@ -225,32 +255,52 @@ pub fn convert_16bit_to_srgb8(
         ) {
             let mut converted = vec![0u16; data.len()];
             if transform.transform(data, &mut converted).is_ok() {
-                return (dither_u16_to_u8(width, height, &converted), None);
+                return (
+                    dither_u16_to_u8(width, height, &converted, render.jpeg),
+                    None,
+                );
             }
         }
     }
 
-    (dither_u16_to_u8(width, height, data), None)
+    (dither_u16_to_u8(width, height, data, render.jpeg), None)
 }
 
-/// Deterministic triangular-PDF (TPDF) hash noise in [-0.5, 0.5] per pixel/channel.
 #[inline]
-fn tpdf_noise(x: u32, y: u32, c: u32) -> f32 {
-    let mut h1 = x
+fn noise(x: u32, y: u32) -> f32 {
+    let mut h = x
         .wrapping_mul(374_761_393)
-        .wrapping_add(y.wrapping_mul(668_265_263))
-        .wrapping_add(c.wrapping_mul(2_147_483_647));
-    h1 = (h1 ^ (h1 >> 13)).wrapping_mul(1_274_126_177);
-    let u1 = ((h1 ^ (h1 >> 16)) as f32) * (1.0 / 4_294_967_295.0);
-
-    let mut h2 = h1.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-    h2 = (h2 ^ (h2 >> 13)).wrapping_mul(1_274_126_177);
-    let u2 = ((h2 ^ (h2 >> 16)) as f32) * (1.0 / 4_294_967_295.0);
-
-    (u1 - u2) * 0.5
+        .wrapping_add(y.wrapping_mul(668_265_263));
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    ((h ^ (h >> 16)) >> 8) as f32 * (1.0 / 16_777_216.0) - 0.5
 }
 
-fn dither_u16_to_u8(width: u32, height: u32, data: &[u16]) -> RgbaImage {
+/// Stratified stochastic rounding. Every 2x2 cell covers all four quarters
+/// of an LSB. Share the threshold across RGB to keep neutral ramps neutral.
+#[inline]
+fn dither(x: u32, y: u32, jpeg: bool) -> f32 {
+    let phase = ((noise(x / 2, y / 2) + 0.5) * 4.0) as u32;
+    let quadrant = (x & 1) | ((y & 1) << 1);
+    let fine = ((quadrant ^ phase) as f32 - 1.5 + noise(x, y)) * 0.25;
+    if !jpeg {
+        return fine;
+    }
+    // JPEG often quantizes away pixel-scale noise. A second, smoothly
+    // interpolated component carries fractional levels across DCT blocks.
+    let (i, j) = (x / 8, y / 8);
+    let (u, v) = ((x % 8) as f32 * 0.125, (y % 8) as f32 * 0.125);
+    let row = |k| noise(i, k) * (1.0 - u) + noise(i + 1, k) * u;
+    fine + 1.5 * (row(j) * (1.0 - v) + row(j + 1) * v)
+}
+
+#[inline]
+fn quantize(value: f32, d: f32) -> u8 {
+    // Protect exact black/white, including nominal white after sRGB OETF.
+    let weight = (value.min(1.0 - value) * 255.0).clamp(0.0, 1.0);
+    (value * 255.0 + d * weight).round() as u8
+}
+
+fn dither_u16_to_u8(width: u32, height: u32, data: &[u16], jpeg: bool) -> RgbaImage {
     let row_len = (width as usize) * 4;
     let mut out = vec![0u8; row_len * (height as usize)];
     out.par_chunks_exact_mut(row_len)
@@ -261,17 +311,10 @@ fn dither_u16_to_u8(width: u32, height: u32, data: &[u16]) -> RgbaImage {
             let y_u32 = y as u32;
             for x in 0..width {
                 let idx = (x as usize) * 4;
-                out_row[idx] = (f32::from(src_row[idx]) * (255.0 / 65535.0) + tpdf_noise(x, y_u32, 0))
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                out_row[idx + 1] =
-                    (f32::from(src_row[idx + 1]) * (255.0 / 65535.0) + tpdf_noise(x, y_u32, 1))
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
-                out_row[idx + 2] =
-                    (f32::from(src_row[idx + 2]) * (255.0 / 65535.0) + tpdf_noise(x, y_u32, 2))
-                        .round()
-                        .clamp(0.0, 255.0) as u8;
+                let d = dither(x, y_u32, jpeg);
+                for c in 0..3 {
+                    out_row[idx + c] = quantize(f32::from(src_row[idx + c]) / 65535.0, d);
+                }
                 out_row[idx + 3] = ((u32::from(src_row[idx + 3]) * 255 + 32767) / 65535) as u8;
             }
         });
@@ -339,32 +382,67 @@ fn gamut_to_srgb(r: f32, g: f32, b: f32, color_primaries: u8) -> [f32; 3] {
     }
 }
 
-/// Soft-knee luminance-preserving tone map:
-/// preserves SDR shadows and mid-tones 1:1 up to `KNEE = 0.75`, keeps SDR
-/// diffuse white (1.0) bright (~0.875 linear ≈ 240/255 sRGB), and smoothly
-/// compresses bright HDR highlights without harsh clipping or grey crushing.
-#[inline]
-fn tone_map_rgb(rgb: [f32; 3]) -> [f32; 3] {
-    const KNEE: f32 = 0.75;
-    let r = rgb[0].max(0.0);
-    let g = rgb[1].max(0.0);
-    let b = rgb[2].max(0.0);
-    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-    if lum <= KNEE {
-        return [r.min(1.0), g.min(1.0), b.min(1.0)];
+impl SdrRender {
+    const KNEE: f32 = 0.65;
+
+    // Core Image EDR is already display-rendered. Give it a faster approach
+    // to paper white than PQ/HLG masters, which can have much higher peaks.
+    #[inline]
+    fn shoulder(self, x: f32) -> f32 {
+        let knee = Self::KNEE;
+        if x <= knee {
+            return x;
+        }
+        let inv = (1.0 - knee) / (x - knee);
+        // Reciprocal form stays monotonic even near the asymptote.
+        let denom = if self.raw {
+            (1.0 + inv * inv).sqrt()
+        } else {
+            1.0 + inv
+        };
+        knee + (1.0 - knee) / denom
     }
-    let excess = lum - KNEE;
-    let headroom = 1.0 - KNEE;
-    let mapped_lum = KNEE + headroom * (excess / (excess + headroom));
-    let scale = mapped_lum / lum;
-    [
-        (r * scale).clamp(0.0, 1.0),
-        (g * scale).clamp(0.0, 1.0),
-        (b * scale).clamp(0.0, 1.0),
-    ]
+
+    #[inline]
+    fn tone_map(self, mut rgb: [f32; 3]) -> [f32; 3] {
+        let [r, g, b] = rgb;
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        if y <= 0.0 {
+            return [0.0; 3];
+        }
+        // Move negative wide-gamut components toward neutral at constant Y.
+        let min = r.min(g).min(b);
+        if min < 0.0 {
+            let scale = y / (y - min);
+            rgb = rgb.map(|c| (y + (c - y) * scale).max(0.0));
+        }
+        let peak = rgb[0].max(rgb[1]).max(rgb[2]);
+        if peak <= Self::KNEE {
+            return rgb;
+        }
+        // A pure primary should stay saturated. As neutral light is added,
+        // blend from a hue-preserving peak scale into a film-like shoulder.
+        let white = (min / 0.35).clamp(0.0, 1.0);
+        let blend = white * white * (3.0 - 2.0 * white);
+        let scale = self.shoulder(peak) / peak;
+        let t = (y - 0.75).max(0.0);
+        let strength = if self.vivid { 0.06 } else { 0.28 };
+        let fade = strength * t * t / (1.0 + t * t);
+        rgb.map(|c| {
+            let film = self.shoulder(c + (y - c) * fade);
+            let scaled = c * scale;
+            scaled + (film - scaled) * blend
+        })
+    }
 }
 
-fn hdr_16bit_to_srgb8(width: u32, height: u32, data: &[u16], cicp: Cicp) -> RgbaImage {
+fn hdr_16bit_to_srgb8(
+    width: u32,
+    height: u32,
+    data: &[u16],
+    cicp: Cicp,
+    render: SdrRender,
+) -> RgbaImage {
     // BT.2408 SDR reference diffuse white = 203 nits.
     const PQ_SCALE: f32 = 10_000.0 / 203.0;
     // HLG nominal 1000-nit peak display: diffuse white (75% HLG) scales to ~1.0.
@@ -372,6 +450,23 @@ fn hdr_16bit_to_srgb8(width: u32, height: u32, data: &[u16], cicp: Cicp) -> Rgba
 
     let row_len = (width as usize) * 4;
     let is_pq = cicp.is_pq();
+    // Decode each possible sample once per transfer function instead of
+    // evaluating multiple powers for each channel of a full-size RAW frame.
+    use std::sync::OnceLock;
+    static PQ: OnceLock<Box<[f32]>> = OnceLock::new();
+    static HLG: OnceLock<Box<[f32]>> = OnceLock::new();
+    let lut = if is_pq { &PQ } else { &HLG }.get_or_init(|| {
+        (0..=u16::MAX)
+            .map(|value| {
+                let n = f32::from(value) / 65535.0;
+                if is_pq {
+                    pq_eotf(n) * PQ_SCALE
+                } else {
+                    hlg_inverse_oetf(n)
+                }
+            })
+            .collect()
+    });
     let cp = cicp.color_primaries;
     let mut out = vec![0u8; row_len * (height as usize)];
 
@@ -382,21 +477,12 @@ fn hdr_16bit_to_srgb8(width: u32, height: u32, data: &[u16], cicp: Cicp) -> Rgba
             let y_u32 = y as u32;
             for x in 0..width {
                 let idx = (x as usize) * 4;
-                let nr = f32::from(src_row[idx]) * (1.0 / 65535.0);
-                let ng = f32::from(src_row[idx + 1]) * (1.0 / 65535.0);
-                let nb = f32::from(src_row[idx + 2]) * (1.0 / 65535.0);
-
+                let sample = |c: usize| lut[src_row[idx + c] as usize];
+                let (sr, sg, sb) = (sample(0), sample(1), sample(2));
                 let (lr, lg, lb) = if is_pq {
-                    (
-                        pq_eotf(nr) * PQ_SCALE,
-                        pq_eotf(ng) * PQ_SCALE,
-                        pq_eotf(nb) * PQ_SCALE,
-                    )
+                    (sr, sg, sb)
                 } else {
-                    // HLG inverse OETF + BT.2100 OOTF (gamma = 1.2 for 1000-nit display)
-                    let sr = hlg_inverse_oetf(nr);
-                    let sg = hlg_inverse_oetf(ng);
-                    let sb = hlg_inverse_oetf(nb);
+                    // BT.2100 OOTF (gamma = 1.2 for 1000-nit display)
                     let ys = (0.2627 * sr + 0.6780 * sg + 0.0593 * sb).max(0.0);
                     let ootf = if ys > 0.0 {
                         ys.powf(0.2) * HLG_PEAK_SCALE
@@ -407,17 +493,11 @@ fn hdr_16bit_to_srgb8(width: u32, height: u32, data: &[u16], cicp: Cicp) -> Rgba
                 };
 
                 let srgb_lin = gamut_to_srgb(lr, lg, lb, cp);
-                let mapped = tone_map_rgb(srgb_lin);
-
-                out_row[idx] = (srgb_oetf(mapped[0]) * 255.0 + tpdf_noise(x, y_u32, 0))
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                out_row[idx + 1] = (srgb_oetf(mapped[1]) * 255.0 + tpdf_noise(x, y_u32, 1))
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                out_row[idx + 2] = (srgb_oetf(mapped[2]) * 255.0 + tpdf_noise(x, y_u32, 2))
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
+                let mapped = render.tone_map(srgb_lin);
+                let d = dither(x, y_u32, render.jpeg);
+                for c in 0..3 {
+                    out_row[idx + c] = quantize(srgb_oetf(mapped[c]), d);
+                }
                 out_row[idx + 3] = ((u32::from(src_row[idx + 3]) * 255 + 32767) / 65535) as u8;
             }
         });
@@ -920,6 +1000,110 @@ pub fn write_rgba16_png(
 #[cfg(test)]
 mod tests {
     use super::{f16_to_f32, pq_eotf, pq_oetf};
+
+    #[test]
+    fn warm_raw_highlights_fade_to_white_without_a_yellow_ring() {
+        let natural = super::SdrRender {
+            raw: true,
+            ..Default::default()
+        };
+        let vivid = super::SdrRender {
+            vivid: true,
+            ..natural
+        };
+        // Scene-linear samples progressing toward the centre of a sunset.
+        // Blue initially falls even as luminance rises.
+        let mut last = 0.0;
+        for rgb in [
+            [1.55, 0.92, 0.47],
+            [2.29, 1.19, 0.55],
+            [2.90, 1.86, 0.50],
+            [3.10, 2.31, 0.66],
+            [3.08, 2.41, 0.83],
+            [2.96; 3],
+        ] {
+            let [r, g, b] = natural.tone_map(rgb);
+            assert!(r >= g && g >= b && b > last, "{rgb:?} → {r} {g} {b}");
+            last = b;
+        }
+        let ring = [2.90, 1.86, 0.50];
+        assert!(natural.tone_map(ring)[2] > 0.65);
+        assert!(vivid.tone_map(ring)[2] < natural.tone_map(ring)[2]);
+        assert!(last > 0.99);
+    }
+
+    #[test]
+    fn shoulder_preserves_neutrals_midtones_and_saturated_lights() {
+        for raw in [true, false] {
+            let render = super::SdrRender {
+                raw,
+                ..Default::default()
+            };
+            let skin = [0.45, 0.27, 0.18];
+            assert_eq!(render.tone_map(skin), skin);
+            let mut last = 0.0;
+            for i in 0..=5000 {
+                let [r, g, b] = render.tone_map([i as f32 * 0.01; 3]);
+                assert!(
+                    (last..=1.0).contains(&r) && r == g && g == b,
+                    "{raw} {i} {r} {last}"
+                );
+                last = r;
+            }
+            let red = render.tone_map([4.0, 0.0, 0.0]);
+            assert!(red[0] > 0.95 && red[1] == 0.0 && red[2] == 0.0);
+            let outside = render.tone_map([-0.1, 0.45, 0.16]);
+            assert!(outside.iter().all(|v| (0.0..=1.0).contains(v)));
+            assert!(outside[1] > outside[2] && outside[2] > outside[0]);
+        }
+    }
+
+    #[test]
+    fn pq_and_hlg_preserve_alpha_and_neutrality() {
+        for transfer in [16, 18] {
+            let cicp = super::Cicp {
+                color_primaries: 9,
+                transfer_characteristics: transfer,
+                matrix_coefficients: 0,
+                full_range: true,
+            };
+            let pixel = [
+                0, 0, 0, 0, 40000, 40000, 40000, 32768, 65535, 65535, 65535, 65535,
+            ];
+            let img = super::hdr_16bit_to_srgb8(3, 1, &pixel, cicp, Default::default());
+            assert_eq!(img.get_pixel(0, 0).0, [0; 4]);
+            let [r, g, b, a] = img.get_pixel(1, 0).0;
+            assert_eq!([r, r, 128], [g, b, a]);
+            assert!(r > 100 && img.get_pixel(2, 0)[0] > r);
+            assert_eq!(img.get_pixel(2, 0)[3], 255);
+        }
+    }
+
+    #[test]
+    fn jpeg_ramp_preserves_fractional_levels_after_compression() {
+        const W: u32 = 1024;
+        const H: u32 = 128;
+        let target = |x: u32| 155.0 + x as f32 / 64.0;
+        let mut data = Vec::new();
+        for _ in 0..H {
+            for x in 0..W {
+                let v = (target(x) * 257.0).round() as u16;
+                data.extend_from_slice(&[v, v, v, 65535]);
+            }
+        }
+        let img = super::dither_u16_to_u8(W, H, &data, true);
+        assert_eq!(img, super::dither_u16_to_u8(W, H, &data, true));
+        let jpg = crate::codecs::encode_jpeg_photo(&img, 85, true, true).unwrap();
+        let decoded = image::load_from_memory(&jpg).unwrap().to_rgb8();
+        let mut err = 0.0;
+        for x in 0..W {
+            let sum: u32 = (0..H).map(|y| u32::from(decoded.get_pixel(x, y)[0])).sum();
+            err += (sum as f32 / H as f32 - target(x)).abs();
+        }
+        // Plain rounding has mean absolute error of 0.25 on this ramp.
+        let mae = err / W as f32;
+        assert!(mae < 0.20, "mean column error {mae}");
+    }
 
     #[test]
     fn borrowed_resize_keeps_16_bit_samples_and_does_not_modify_source() {

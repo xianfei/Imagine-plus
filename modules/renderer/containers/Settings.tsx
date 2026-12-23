@@ -366,6 +366,17 @@ function Settings(props: IProps & IDispatchProps) {
             </label>
           </div>
           <div className="settings-row">
+            <label htmlFor="hdr-mapping" className="row-label-wide">{__('hdr_mapping')}</label>
+            <Select
+              id="hdr-mapping"
+              value={preferences.vividHdr ? 'vivid' : 'natural'}
+              onChange={(e) => onPreferencesChange({ vividHdr: e.target.value === 'vivid' })}
+            >
+              <option value="natural">{__('hdr_natural')}</option>
+              <option value="vivid">{__('hdr_vivid')}</option>
+            </Select>
+          </div>
+          <div className="settings-row">
             <label htmlFor="hdr-preview">
               <input
                 id="hdr-preview"

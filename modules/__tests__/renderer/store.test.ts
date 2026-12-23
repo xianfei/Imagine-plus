@@ -527,3 +527,30 @@ test('hdrPreview defaults to true and updates via outputPreferences', () => {
   store.dispatch(actions.outputPreferences({ hdrPreview: true }))
   expect(store.getState().globals.outputPreferences.hdrPreview).toBe(true)
 })
+
+test('SDR mapping respects task settings and does not invalidate SDR inputs or preserved HDR', () => {
+  const store = createStore()
+  const raw = { ...image1, ext: SupportedExt.raw }
+  const hdr = {
+    ...image2, id: 'hdr', isHdr: true, ext: SupportedExt.heic,
+  }
+  store.dispatch(actions.taskAdd([raw, image2, hdr]))
+  store.dispatch(actions.taskUpdateOptions(raw.id, { exportExt: SupportedExt.jpg, quality: 91 }))
+  store.dispatch(actions.taskOptimizeSuccess(raw.id, image2))
+  store.dispatch(actions.taskOptimizeSuccess(image2.id, image2))
+  store.dispatch(actions.taskOptimizeSuccess(hdr.id, hdr))
+  const before = store.getState().tasks
+  store.dispatch(actions.outputPreferences({ vividHdr: true }))
+  const [changed, unchanged, preserved] = store.getState().tasks
+  expect(changed.status).toBe(TaskStatus.PENDING)
+  expect(changed.optimized).toBeUndefined()
+  expect(changed.options).toEqual({ exportExt: SupportedExt.jpg, quality: 91, vividHdr: true })
+  expect(unchanged).toBe(before[1])
+  expect(preserved).toBe(before[2])
+  store.dispatch(actions.taskUpdateExport(hdr.id, SupportedExt.jpg))
+  expect(store.getState().tasks[2].options.vividHdr).toBe(true)
+  store.dispatch(actions.outputPreferences({ hdrPreview: false }))
+  expect(store.getState().tasks[0]).toBe(changed)
+  store.dispatch(actions.outputPreferences({ vividHdr: false }))
+  expect(store.getState().tasks[0].options.vividHdr).toBeUndefined()
+})

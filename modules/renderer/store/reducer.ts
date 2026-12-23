@@ -118,7 +118,12 @@ function updateGlobalsPartial(state: IState, updater: Partial<IGlobals>): IState
   }))
 }
 
-function getInitialTaskOptions(globals: IGlobals, source: SupportedExt, target?: SupportedExt) {
+function supportsHdr(image: IImageFile) {
+  return image.isHdr || image.ext === SupportedExt.raw
+}
+
+function getInitialTaskOptions(globals: IGlobals, image: IImageFile, target?: SupportedExt) {
+  const source = image.ext
   const { defaultOptions, outputPreferences, resizeOptions } = globals
   const exportExt = target ?? defaultOptions[source]?.exportExt ?? source
   const options = { ...(defaultOptions[exportExt] || createOptimizeOptions(exportExt)), exportExt }
@@ -127,6 +132,7 @@ function getInitialTaskOptions(globals: IGlobals, source: SupportedExt, target?:
     if (usesPalette(exportExt)) options.color = value
     else options.quality = value
   }
+  if (supportsHdr(image) && outputPreferences.vividHdr) options.vividHdr = true
   if (resizeOptions.enabled) options.resize = resizeOptions
   if (source === SupportedExt.pdf) {
     options.pdfDpi = outputPreferences.pdfDpi ?? 150
@@ -143,7 +149,7 @@ export default handleActions<IState, any>({
       return {
         id: image.id,
         image,
-        options: getInitialTaskOptions(state.globals, image.ext, keepFormat ? image.ext : undefined),
+        options: getInitialTaskOptions(state.globals, image, keepFormat ? image.ext : undefined),
         status: TaskStatus.PENDING,
         saved: false,
       }
@@ -184,7 +190,7 @@ export default handleActions<IState, any>({
     const task = state.tasks.find((item) => item.id === id)
     if (!task) return state
 
-    const options = getInitialTaskOptions(state.globals, task.image.ext, exportExt)
+    const options = getInitialTaskOptions(state.globals, task.image, exportExt)
     if (firstFrameOnly) options.firstFrameOnly = true
     return updateTaskItem(state, id, {
       options,
@@ -240,7 +246,7 @@ export default handleActions<IState, any>({
   [ACTIONS.OPTIONS_APPLY](state) {
     return updateTaskList(state, (list) => list.map((item) => ({
       ...item,
-      options: getInitialTaskOptions(state.globals, item.image.ext),
+      options: getInitialTaskOptions(state.globals, item.image),
       optimized: undefined,
       status: TaskStatus.PENDING,
       saved: false,
@@ -250,7 +256,16 @@ export default handleActions<IState, any>({
   [ACTIONS.OUTPUT_PREFERENCES](state, action: Action<Partial<IOutputPreferences>>) {
     const outputPreferences = { ...state.globals.outputPreferences, ...action.payload }
     storage.saveSettings({ outputPreferences })
-    return updateGlobalsPartial(state, { outputPreferences })
+    const next = updateGlobalsPartial(state, { outputPreferences })
+    if (!!outputPreferences.vividHdr === !!state.globals.outputPreferences.vividHdr) return next
+    return updateTaskList(next, (tasks) => tasks.map((task) => {
+      if (!supportsHdr(task.image) || task.optimized?.isHdr) return task
+      // Keep the task's manual quality, resize and format selections.
+      const options = { ...task.options, vividHdr: outputPreferences.vividHdr || undefined }
+      return {
+        ...task, options, optimized: undefined, status: TaskStatus.PENDING, saved: false,
+      }
+    }))
   },
 
   [ACTIONS.TASK_SELECTED_ID_UPDATE](state, action: Action<string>) {

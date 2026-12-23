@@ -69,6 +69,14 @@ private struct GeneralSettingsTab: View {
                         store.reoptimizeAllForGlobalSettings()
                     }
 
+                Picker(l10n.hdrMappingLabel, selection: $store.preferences.vividHdr) {
+                    Text(l10n.hdrNatural).tag(false)
+                    Text(l10n.hdrVivid).tag(true)
+                }
+                .onChange(of: store.preferences.vividHdr) { _, _ in
+                    store.reoptimizeSDRExports()
+                }
+
                 Toggle(l10n.hdrPreviewLabel, isOn: $store.preferences.hdrPreview)
 
                 Toggle(l10n.showSummaryLabel, isOn: $store.preferences.showOutputTotal)

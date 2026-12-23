@@ -345,6 +345,18 @@ final class AppStore {
         showToast(l10n.t("Applied defaults to all tasks", "已将默认参数应用到全部任务"))
     }
 
+    private func usesSDRMapping(_ task: TaskItem) -> Bool {
+        let preserve = preferences.keep10bit && (task.exportExt == .heic || task.exportExt == .avif)
+        return task.image.supportsHdr && !preserve
+    }
+
+    func reoptimizeSDRExports() {
+        for idx in tasks.indices where usesSDRMapping(tasks[idx]) {
+            markForReoptimize(at: idx, scheduleNow: false)
+        }
+        schedulePendingJobs()
+    }
+
     func reoptimizeAllForGlobalSettings() {
         guard !tasks.isEmpty else { return }
         for idx in tasks.indices {
@@ -385,6 +397,7 @@ final class AppStore {
             mutableOptions.keepMetadata = preferences.keepMetadata
             mutableOptions.progressive = preferences.progressive
             mutableOptions.keep10bit = preferences.keep10bit
+            mutableOptions.vividHdr = usesSDRMapping(task) && preferences.vividHdr ? true : nil
             let options = mutableOptions
             let image = task.image
             let taskID = task.id

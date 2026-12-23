@@ -18,6 +18,8 @@ use crate::types::{ImageFile, OptimizeOptions, ResizeOptions};
 struct Frame {
     pixels: PixelBuffer,
     meta: Meta,
+    // Keep this when the prepared RGBA8 frame is reused at another quality.
+    reduced_depth: bool,
 }
 
 impl Frame {
@@ -52,6 +54,7 @@ fn preparation_id(
         output,
         options.keep_metadata.unwrap_or(true),
         options.keep_10bit.unwrap_or(true),
+        options.vivid_hdr.unwrap_or(false),
         options.resize.as_ref().filter(|r| r.enabled),
         options.pdf_dpi.unwrap_or(150),
         options.pdf_white_bg.unwrap_or(true),
@@ -101,7 +104,11 @@ fn decode_frame(
         "avif" => decode_avif_still(data()?)?,
         ext => decode_image_bytes(data()?, ext)?,
     };
-    let frame = Frame { pixels, meta };
+    let frame = Frame {
+        pixels,
+        meta,
+        reduced_depth: false,
+    };
     let cost = frame.cost();
     Ok((frame, cost))
 }
@@ -126,7 +133,10 @@ fn optimize_impl(
     let source_key = source_key(image_file, options)?;
 
     let options_json = serde_json::to_string(options).map_err(|e| e.to_string())?;
-    let optimized_id = hex::encode(Md5::digest(format!("{}{}", image_file.id, options_json)));
+    let optimized_id = hex::encode(Md5::digest(format!(
+        "sdr2:{}:{}",
+        image_file.id, options_json
+    )));
 
     let mut export_ext = options
         .export_ext
@@ -215,7 +225,7 @@ fn optimize_impl(
         .get(&prepared_key)
         .filter(|_| source_preview.is_none_or(|p| p.is_file()))
     {
-        encode_prepared(&frame.pixels, &export_ext, options, &frame.meta)?
+        encode_prepared(&frame, &export_ext, options, &frame.meta)?
     } else {
         let cached = FRAMES.get(&source_key);
         // Never open a PDF per page. Its document cache owns the original bytes.
@@ -386,7 +396,15 @@ pub fn preview(
             // are not rotated a second time by viewers.
             meta.exif = None;
         }
-        write_source_preview(&Frame { pixels, meta }, &dest, image.ext == "raw")?;
+        write_source_preview(
+            &Frame {
+                pixels,
+                meta,
+                reduced_depth: false,
+            },
+            &dest,
+            image.ext == "raw",
+        )?;
     } else {
         write_source_preview(&frame, &dest, image.ext == "raw")?;
     }
@@ -590,12 +608,17 @@ fn encode_frame(
     } = transformed.as_ref().unwrap_or(&frame.pixels)
     {
         if !options.keep_10bit.unwrap_or(true) || !matches!(output, "avif" | "heic") {
-            let (rgba, icc) = color::convert_16bit_to_srgb8(
+            let (rgba, icc) = color::render_sdr(
                 *width,
                 *height,
                 data,
                 &meta,
                 matches!(output, "jpg" | "webp" | "png" | "heic"),
+                color::SdrRender {
+                    raw: input == "raw",
+                    vivid: options.vivid_hdr.unwrap_or(false),
+                    jpeg: output == "jpg",
+                },
             );
             meta.icc = icc;
             meta.cicp = None;
@@ -616,24 +639,29 @@ fn encode_frame(
     }
     if let Some(pixels) = transformed {
         let prepared = FRAMES.load(key, crate::resources::cache_budget(), || {
-            let frame = Frame { pixels, meta };
+            let reduced_depth = frame.pixels.is_high_bit_depth() && !pixels.is_high_bit_depth();
+            let frame = Frame {
+                pixels,
+                meta,
+                reduced_depth,
+            };
             let cost = frame.cost();
             Ok((frame, cost))
         })?;
-        encode_prepared(&prepared.pixels, output, options, &prepared.meta)
+        encode_prepared(&prepared, output, options, &prepared.meta)
     } else {
-        encode_prepared(&frame.pixels, output, options, &meta)
+        encode_prepared(frame, output, options, &meta)
     }
 }
 
 fn encode_prepared(
-    buf: &PixelBuffer,
+    frame: &Frame,
     output: &str,
     options: &OptimizeOptions,
     meta: &Meta,
 ) -> Result<Vec<u8>, String> {
-    match buf {
-        PixelBuffer::Rgba8(img) => encode_rgba(img, output, options, meta),
+    match &frame.pixels {
+        PixelBuffer::Rgba8(img) => encode_rgba(img, output, options, meta, frame.reduced_depth),
         PixelBuffer::Rgba16 {
             width,
             height,
@@ -672,7 +700,7 @@ pub(crate) fn encode_still(
             color::convert_rgba8_to_srgb(&mut rgba, icc);
         }
     }
-    encode_rgba(&rgba, export_ext, options, meta)
+    encode_rgba(&rgba, export_ext, options, meta, false)
 }
 
 fn encode_rgba(
@@ -680,6 +708,7 @@ fn encode_rgba(
     export_ext: &str,
     options: &OptimizeOptions,
     meta: &Meta,
+    reduced_depth: bool,
 ) -> Result<Vec<u8>, String> {
     let progressive = options.progressive.unwrap_or(true);
 
@@ -689,7 +718,7 @@ fn encode_rgba(
             .map_err(|e| e.to_string())?,
         "jpg" => {
             let quality = options.quality.unwrap_or(70);
-            let bytes = codecs::encode_jpeg(rgba, quality, progressive)?;
+            let bytes = codecs::encode_jpeg_photo(rgba, quality, progressive, reduced_depth)?;
             metadata::embed(bytes, meta)
         }
         "png" => {
@@ -843,6 +872,10 @@ mod tests {
             },
             OptimizeOptions {
                 keep_10bit: Some(false),
+                ..options.clone()
+            },
+            OptimizeOptions {
+                vivid_hdr: Some(true),
                 ..options.clone()
             },
             OptimizeOptions {
@@ -1147,6 +1180,46 @@ mod tests {
                 let orientation = image::metadata::Orientation::from_exif_chunk(&metadata.exif.unwrap());
                 assert_eq!(orientation, Some(image::metadata::Orientation::NoTransforms));
             }
+        }
+    }
+
+    #[test]
+    fn jpeg_sampling_tracks_source_depth_even_when_reusing_prepared_pixels() {
+        fn y_sampling(jpeg: &[u8]) -> u8 {
+            // SOF0 / SOF2, then length, precision, dimensions, count and Y id.
+            let sof = jpeg
+                .windows(2)
+                .position(|m| m == [0xff, 0xc0] || m == [0xff, 0xc2])
+                .unwrap();
+            jpeg[sof + 11]
+        }
+        let sdr = test_image(64, 64);
+        assert_eq!(
+            y_sampling(&codecs::encode_jpeg(&sdr, 95, true).unwrap()),
+            0x22
+        );
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmpdir()).unwrap();
+        let path = dir.path().join("ramp.png");
+        image::DynamicImage::ImageRgba8(sdr)
+            .into_rgba16()
+            .save(&path)
+            .unwrap();
+        let src = files::save_files_tmp(&[path]);
+        for (quality, progressive, expected) in
+            [(80, true, 0x22), (85, false, 0x21), (93, true, 0x11)]
+        {
+            let result = optimize_grid(
+                &src[0],
+                &OptimizeOptions {
+                    export_ext: Some("jpg".into()),
+                    quality: Some(quality),
+                    progressive: Some(progressive),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(y_sampling(&fs::read(result.url).unwrap()), expected);
         }
     }
 
