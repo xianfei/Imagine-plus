@@ -262,20 +262,40 @@ struct CompareSheetView: View {
     private var topBar: some View {
         GlassEffectContainer(spacing: 12) {
             HStack(spacing: 12) {
-                // Resolution badge
-                if imagePixelSize.width > 0 {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(exportExt.accentColor)
-                            .frame(width: 7, height: 7)
-                        Text("\(Int(imagePixelSize.width)) × \(Int(imagePixelSize.height))")
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                // Resolution badge + HDR preview toggle
+                HStack(spacing: 8) {
+                    if imagePixelSize.width > 0 {
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(exportExt.accentColor)
+                                .frame(width: 7, height: 7)
+                            Text("\(Int(imagePixelSize.width)) × \(Int(imagePixelSize.height))")
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        .fixedSize()
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .glassEffect(.regular, in: .capsule)
+                        .glassEffectID("res-pill", in: dockGlassNS)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .glassEffect(.regular, in: .capsule)
-                    .glassEffectID("res-pill", in: dockGlassNS)
+
+                    Button {
+                        store.preferences.hdrPreview.toggle()
+                    } label: {
+                        Text("HDR")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(store.preferences.hdrPreview ? Color.orange : Color.secondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .glassEffectID("hdr-pill", in: dockGlassNS)
+                    .help(l10n.hdrPreviewLabel)
                 }
 
                 Spacer()
@@ -286,27 +306,15 @@ struct CompareSheetView: View {
                     stageButton(.after, title: l10n.optimized)
                     stageButton(.compare, title: l10n.splitCompare)
                 }
+                .fixedSize()
                 .padding(4)
                 .glassEffect(.regular, in: .capsule)
                 .glassEffectID("stage-pill", in: dockGlassNS)
 
                 Spacer()
 
-                // HDR toggle + Animation toggle + Zoom controls
+                // Animation toggle + Zoom controls
                 HStack(spacing: 6) {
-                    Button {
-                        store.preferences.hdrPreview.toggle()
-                    } label: {
-                        Text("HDR")
-                            .font(.system(size: 11, weight: .bold, design: .rounded))
-                            .foregroundStyle(store.preferences.hdrPreview ? Color.orange : Color.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .capsule)
-                    .help(l10n.hdrPreviewLabel)
-
                     if task.displayImage.isAnimated {
                         Button {
                             store.togglePreviewPaused(for: task.id)
@@ -329,6 +337,8 @@ struct CompareSheetView: View {
                         Button { fitToViewport() } label: {
                             Text("\(Int((zoom * 100).rounded()))%")
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .lineLimit(1)
+                                .fixedSize()
                                 .frame(minWidth: 44)
                         }
                         .buttonStyle(.plain)
@@ -345,10 +355,13 @@ struct CompareSheetView: View {
                         Button { setActualSize() } label: {
                             Text(l10n.actualSize)
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .lineLimit(1)
+                                .fixedSize()
                                 .padding(.horizontal, 6)
                         }
                         .buttonStyle(.plain)
                     }
+                    .fixedSize()
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
                     .glassEffect(.regular.interactive(), in: .capsule)
@@ -366,6 +379,8 @@ struct CompareSheetView: View {
         } label: {
             Text(title)
                 .font(.system(size: 12, weight: selected ? .semibold : .medium))
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
                 .background(selected ? Color.primary.opacity(0.14) : Color.clear, in: Capsule())
