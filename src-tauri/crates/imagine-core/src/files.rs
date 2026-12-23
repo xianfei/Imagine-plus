@@ -359,6 +359,7 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
         );
         None
     });
+    let is_hdr = crate::color::probe_hdr_or_high_bit_depth(&content, &ext).then_some(true);
     vec![ImageFile {
         poster_url,
         id,
@@ -372,7 +373,7 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
         page_count: None,
         source_id: None,
         source_path: None,
-        is_hdr: crate::color::probe_hdr_or_high_bit_depth(&content, &ext).then_some(true),
+        is_hdr,
     }]
 }
 
