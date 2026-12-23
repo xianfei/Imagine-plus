@@ -1,3 +1,6 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, OnceLock};
+
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::{TRANSPARENT, WHITE};
@@ -11,6 +14,34 @@ const MIN_DPI: u32 = 36;
 const MAX_DPI: u32 = 600;
 const MAX_SIDE: f32 = 12_000.0;
 const MAX_PIXELS: f64 = 64_000_000.0;
+const PDF_CACHE_CAPACITY: usize = 4;
+
+fn pdf_cache() -> &'static Mutex<VecDeque<(String, Arc<Pdf>)>> {
+    static CACHE: OnceLock<Mutex<VecDeque<(String, Arc<Pdf>)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(PDF_CACHE_CAPACITY)))
+}
+
+fn get_or_parse_pdf(source_id: &str, pdf_bytes: &[u8]) -> Result<Arc<Pdf>, String> {
+    {
+        let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(pos) = cache.iter().position(|(k, _)| k == source_id) {
+            let entry = cache.remove(pos).expect("position valid");
+            let pdf = Arc::clone(&entry.1);
+            cache.push_back(entry);
+            return Ok(pdf);
+        }
+    }
+
+    let parsed = Arc::new(Pdf::new(pdf_bytes.to_vec()).map_err(|e| format!("failed to parse PDF: {e}"))?);
+    let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
+    if cache.iter().all(|(k, _)| k != source_id) {
+        if cache.len() >= PDF_CACHE_CAPACITY {
+            cache.pop_front();
+        }
+        cache.push_back((source_id.to_string(), Arc::clone(&parsed)));
+    }
+    Ok(parsed)
+}
 
 /// Detect a PDF file by scanning for the `%PDF-` signature in the first 1 KiB
 /// (per PDF 1.7 Annex H, some generators prepend a small preamble or BOM).
@@ -90,6 +121,20 @@ fn compute_scale(
     Ok((scale, scale))
 }
 
+/// Rasterize a single PDF page to straight (unpremultiplied) RGBA8 pixels,
+/// reusing parsed `Pdf` documents across pages sharing `source_id`.
+pub fn render_page_cached(
+    source_id: &str,
+    pdf_bytes: &[u8],
+    page_index: u32,
+    dpi: u32,
+    white_bg: bool,
+    resize: Option<&ResizeOptions>,
+) -> Result<RgbaImage, String> {
+    let pdf = get_or_parse_pdf(source_id, pdf_bytes)?;
+    render_parsed_page(&pdf, page_index, dpi, white_bg, resize)
+}
+
 /// Rasterize a single PDF page to straight (unpremultiplied) RGBA8 pixels.
 pub fn render_page(
     pdf_bytes: &[u8],
@@ -99,6 +144,16 @@ pub fn render_page(
     resize: Option<&ResizeOptions>,
 ) -> Result<RgbaImage, String> {
     let pdf = Pdf::new(pdf_bytes.to_vec()).map_err(|e| format!("failed to parse PDF: {e}"))?;
+    render_parsed_page(&pdf, page_index, dpi, white_bg, resize)
+}
+
+fn render_parsed_page(
+    pdf: &Pdf,
+    page_index: u32,
+    dpi: u32,
+    white_bg: bool,
+    resize: Option<&ResizeOptions>,
+) -> Result<RgbaImage, String> {
     let pages = pdf.pages();
     let page = pages
         .get(page_index as usize)
@@ -250,6 +305,14 @@ mod tests {
         )
         .unwrap();
         assert_eq!(resized.dimensions(), (150, 150));
+        // Cached multi-page rendering reuses the parsed PDF document.
+        let cached_p1 = render_page_cached("test-cache-doc", &pdf, 0, 72, true, None).unwrap();
+        let cached_p2 = render_page_cached("test-cache-doc", &pdf, 1, 72, false, None).unwrap();
+        assert_eq!(cached_p1.dimensions(), (100, 100));
+        assert_eq!(cached_p2.dimensions(), (100, 100));
+        assert!(cached_p1.get_pixel(10, 90)[0] > 230);
+        assert!(cached_p2.get_pixel(10, 90)[2] > 230);
+        assert_eq!(cached_p2.get_pixel(90, 10)[3], 0);
     }
 
     #[test]

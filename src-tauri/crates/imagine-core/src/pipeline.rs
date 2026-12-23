@@ -167,7 +167,8 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         .map_err(|e| e.to_string())?;
     let keep_metadata = options.keep_metadata.unwrap_or(true);
     let encoded = if image_file.ext == "pdf" {
-        let rgba = crate::pdf::render_page(
+        let rgba = crate::pdf::render_page_cached(
+            source_id,
             &source_bytes,
             image_file.page_index.unwrap_or(0),
             options.pdf_dpi.unwrap_or(150),

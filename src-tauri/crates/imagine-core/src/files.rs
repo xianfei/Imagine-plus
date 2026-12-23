@@ -1,8 +1,10 @@
+use std::collections::HashSet;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use md5::{Digest, Md5};
+use rayon::prelude::*;
 
 use crate::types::{ImageFile, SaveType, RAW_EXTS, SUPPORTED_EXTS};
 
@@ -24,18 +26,34 @@ fn md5_hex(data: &[u8]) -> String {
     hex::encode(Md5::digest(data))
 }
 
-/// Stream a file through MD5 (64 KiB buffer) without loading multi-100 MB RAW files into RAM.
-fn md5_file(path: &Path) -> std::io::Result<String> {
+/// Fast content fingerprint for multi-100 MB RAW files: hashes file length plus
+/// the full file when small (<= 256 KiB), or the first and last 64 KiB otherwise.
+fn raw_fingerprint_hex(path: &Path, len: u64) -> std::io::Result<String> {
+    const FULL_HASH_LIMIT: u64 = 256 * 1024;
+    const CHUNK_LEN: usize = 65536;
+
     let mut file = fs::File::open(path)?;
     let mut hasher = Md5::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
+    hasher.update(len.to_le_bytes());
+
+    if len <= FULL_HASH_LIMIT {
+        let mut buf = [0u8; CHUNK_LEN];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
         }
-        hasher.update(&buf[..n]);
+    } else {
+        let mut buf = vec![0u8; CHUNK_LEN];
+        file.read_exact(&mut buf)?;
+        hasher.update(&buf);
+        file.seek(SeekFrom::End(-(CHUNK_LEN as i64)))?;
+        file.read_exact(&mut buf)?;
+        hasher.update(&buf);
     }
+
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -191,116 +209,122 @@ pub fn flatten_files(paths: &[String]) -> Vec<PathBuf> {
     list
 }
 
-/// Port of `saveFilesTmp`: sniff, content-address, copy into the tmp cache.
-pub fn save_files_tmp(files: &[PathBuf]) -> Vec<ImageFile> {
-    let mut result = Vec::new();
+fn import_single_file(file: &PathBuf) -> Vec<ImageFile> {
+    let Some(ext) = sniff_ext(file) else {
+        return Vec::new();
+    };
+    let path_str = file.to_string_lossy();
 
-    for file in files {
-        let Some(ext) = sniff_ext(file) else { continue };
-        let path_str = file.to_string_lossy();
-
-        // Keep RAW files in place: avoid copying 60–100+ MB into tmpdir and
-        // preserve the real camera extension required by macOS ImageIO / sips.
-        if ext == "raw" {
-            let Ok(content_hash) = md5_file(file) else { continue };
-            let Ok(meta) = fs::metadata(file) else { continue };
-            let id = format!("{}{}", md5_hex(path_str.as_bytes()), content_hash);
-            let original = path_str.into_owned();
-            result.push(ImageFile {
-                id,
-                url: original.clone(),
-                size: meta.len(),
-                ext,
-                original_name: original.clone(),
-                source_preview_url: None,
-                preview_url: None,
-                poster_url: None,
-                page_index: None,
-                page_count: None,
-                source_id: None,
-                source_path: Some(original),
-            });
-            continue;
-        }
-
-        let Ok(content) = fs::read(file) else { continue };
-
-        let id = format!("{}{}", md5_hex(path_str.as_bytes()), md5_hex(&content));
-        let size = content.len() as u64;
-
-        let dest = get_file_path(&id, &ext);
-        if fs::write(&dest, &content).is_err() {
-            continue;
-        }
-
-        if ext == "pdf" {
-            let count = match crate::pdf::page_count(&content) {
-                Ok(n) => n,
-                Err(err) => {
-                    log::warn!("Could not read PDF {}: {err}", file.display());
-                    continue;
-                }
-            };
-            if count == 0 {
-                continue;
-            }
-            let per_page_size = (size / u64::from(count)).max(1);
-            let pad_width = count.to_string().len().max(2);
-            for page_idx in 0..count {
-                let page_id = format!("{id}p{page_idx}");
-                let page_original_name = if count == 1 {
-                    path_str.clone().into_owned()
-                } else {
-                    let path = Path::new(file);
-                    let stem = path
-                        .file_stem()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_default();
-                    let parent = path.parent().unwrap_or_else(|| Path::new(""));
-                    parent
-                        .join(format!("{stem}_p{:0pad_width$}.pdf", page_idx + 1))
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                result.push(ImageFile {
-                    id: page_id,
-                    url: dest.to_string_lossy().into_owned(),
-                    size: per_page_size,
-                    ext: "pdf".to_string(),
-                    original_name: page_original_name,
-                    source_preview_url: None,
-                    preview_url: None,
-                    poster_url: None,
-                    page_index: Some(page_idx),
-                    page_count: Some(count),
-                    source_id: Some(id.clone()),
-                    source_path: None,
-                });
-            }
-            continue;
-        }
-
-        let poster_url = crate::animation::poster(&content, &ext, &id).unwrap_or_else(|err| {
-            log::warn!("Could not read animation preview for {}: {err}", file.display());
-            None
-        });
-        result.push(ImageFile {
-            poster_url,
+    // Keep RAW files in place: avoid copying 60–100+ MB into tmpdir and
+    // preserve the real camera extension required by macOS ImageIO / CIRAWFilter.
+    if ext == "raw" {
+        let Ok(meta) = fs::metadata(file) else {
+            return Vec::new();
+        };
+        let Ok(content_hash) = raw_fingerprint_hex(file, meta.len()) else {
+            return Vec::new();
+        };
+        let id = format!("{}{}", md5_hex(path_str.as_bytes()), content_hash);
+        let original = path_str.into_owned();
+        return vec![ImageFile {
             id,
-            url: dest.to_string_lossy().into_owned(),
-            size,
+            url: original.clone(),
+            size: meta.len(),
             ext,
-            original_name: path_str.into_owned(),
+            original_name: original.clone(),
             source_preview_url: None,
             preview_url: None,
+            poster_url: None,
             page_index: None,
             page_count: None,
             source_id: None,
-            source_path: None,
-        });
+            source_path: Some(original),
+        }];
     }
 
-    result
+    let Ok(content) = fs::read(file) else {
+        return Vec::new();
+    };
+
+    let id = format!("{}{}", md5_hex(path_str.as_bytes()), md5_hex(&content));
+    let size = content.len() as u64;
+
+    let dest = get_file_path(&id, &ext);
+    if fs::write(&dest, &content).is_err() {
+        return Vec::new();
+    }
+
+    if ext == "pdf" {
+        let count = match crate::pdf::page_count(&content) {
+            Ok(n) => n,
+            Err(err) => {
+                log::warn!("Could not read PDF {}: {err}", file.display());
+                return Vec::new();
+            }
+        };
+        if count == 0 {
+            return Vec::new();
+        }
+        let per_page_size = (size / u64::from(count)).max(1);
+        let pad_width = count.to_string().len().max(2);
+        let mut pages = Vec::with_capacity(count as usize);
+        for page_idx in 0..count {
+            let page_id = format!("{id}p{page_idx}");
+            let page_original_name = if count == 1 {
+                path_str.clone().into_owned()
+            } else {
+                let path = Path::new(file);
+                let stem = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let parent = path.parent().unwrap_or_else(|| Path::new(""));
+                parent
+                    .join(format!("{stem}_p{:0pad_width$}.pdf", page_idx + 1))
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            pages.push(ImageFile {
+                id: page_id,
+                url: dest.to_string_lossy().into_owned(),
+                size: per_page_size,
+                ext: "pdf".to_string(),
+                original_name: page_original_name,
+                source_preview_url: None,
+                preview_url: None,
+                poster_url: None,
+                page_index: Some(page_idx),
+                page_count: Some(count),
+                source_id: Some(id.clone()),
+                source_path: None,
+            });
+        }
+        return pages;
+    }
+
+    let poster_url = crate::animation::poster(&content, &ext, &id).unwrap_or_else(|err| {
+        log::warn!("Could not read animation preview for {}: {err}", file.display());
+        None
+    });
+    vec![ImageFile {
+        poster_url,
+        id,
+        url: dest.to_string_lossy().into_owned(),
+        size,
+        ext,
+        original_name: path_str.into_owned(),
+        source_preview_url: None,
+        preview_url: None,
+        page_index: None,
+        page_count: None,
+        source_id: None,
+        source_path: None,
+    }]
+}
+
+/// Port of `saveFilesTmp`: sniff, content-address, and copy into the tmp cache in parallel.
+pub fn save_files_tmp(files: &[PathBuf]) -> Vec<ImageFile> {
+    files.par_iter().flat_map(import_single_file).collect()
 }
 
 /// Port of `reext`: swap the extension of the original name,
@@ -435,6 +459,56 @@ mod tests {
         assert_eq!(reext("a/photo.tiff", "png"), "a/photo.tiff.png");
         assert_eq!(reext("a/photo", "png"), "a/photo.png");
     }
+
+    #[test]
+    fn save_files_new_dir_avoids_collisions_for_duplicate_basenames() {
+        use super::{get_file_path, save_files, tmpdir};
+        use crate::types::{ImageFile, SaveType};
+        use std::fs;
+
+        let _ = fs::create_dir_all(tmpdir());
+        let src_a = get_file_path("t-dup-save-a", "png");
+        let src_b = get_file_path("t-dup-save-b", "png");
+        fs::write(&src_a, b"first").unwrap();
+        fs::write(&src_b, b"second").unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let imgs = vec![
+            ImageFile {
+                id: "t-dup-save-a".into(),
+                url: src_a.to_string_lossy().into_owned(),
+                size: 5,
+                ext: "png".into(),
+                original_name: "folder1/photo.png".into(),
+                source_preview_url: None,
+                preview_url: None,
+                poster_url: None,
+                page_index: None,
+                page_count: None,
+                source_id: None,
+                source_path: None,
+            },
+            ImageFile {
+                id: "t-dup-save-b".into(),
+                url: src_b.to_string_lossy().into_owned(),
+                size: 6,
+                ext: "png".into(),
+                original_name: "folder2/photo.png".into(),
+                source_preview_url: None,
+                preview_url: None,
+                poster_url: None,
+                page_index: None,
+                page_count: None,
+                source_id: None,
+                source_path: None,
+            },
+        ];
+
+        let saved = save_files(&imgs, SaveType::NewDir, Some(dir.path()));
+        assert_eq!(saved.len(), 2);
+        assert_eq!(fs::read(dir.path().join("photo.png")).unwrap(), b"first");
+        assert_eq!(fs::read(dir.path().join("photo(1).png")).unwrap(), b"second");
+    }
 }
 
 /// Port of `unoccupiedFile`: `/path/to/a.png` -> `/path/to/a(1).png` ...
@@ -463,7 +537,33 @@ pub fn unoccupied_file(file_path: &Path) -> PathBuf {
     unreachable!()
 }
 
-/// Port of `saveFiles`: copy optimized files out of the tmp cache.
+fn unoccupied_file_claimed(file_path: &Path, claimed: &HashSet<PathBuf>) -> PathBuf {
+    if !file_path.exists() && !claimed.contains(file_path) {
+        return file_path.to_path_buf();
+    }
+
+    let stem = file_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let ext = file_path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let dir = file_path.parent().unwrap_or_else(|| Path::new(""));
+
+    for index in 1.. {
+        let candidate = dir.join(format!("{stem}({index}){ext}"));
+        if !candidate.exists() && !claimed.contains(&candidate) {
+            return candidate;
+        }
+    }
+
+    unreachable!()
+}
+
+/// Port of `saveFiles`: resolve collision-free destinations sequentially, then
+/// copy optimized files out of the tmp cache in parallel.
 /// Per-file copy errors are logged but do not abort the batch. The returned
 /// IDs let the renderer mark only successfully written results as saved.
 pub fn save_files(
@@ -471,32 +571,41 @@ pub fn save_files(
     save_type: SaveType,
     dirname: Option<&Path>,
 ) -> Vec<String> {
-    let mut saved_ids = Vec::new();
+    let mut claimed = HashSet::with_capacity(images.len());
+    let mut plan = Vec::with_capacity(images.len());
 
     for image in images {
         let mut save_path = PathBuf::from(reext(&image.original_name, &image.ext));
 
         match save_type {
-            SaveType::Over => {}
+            SaveType::Over | SaveType::SaveAs => {}
             SaveType::NewName => {
-                save_path = unoccupied_file(&save_path);
+                save_path = unoccupied_file_claimed(&save_path, &claimed);
+                claimed.insert(save_path.clone());
             }
             SaveType::NewDir => {
-                let Some(dir) = dirname else { return saved_ids };
+                let Some(dir) = dirname else {
+                    return Vec::new();
+                };
                 let name = save_path.file_name().map(PathBuf::from).unwrap_or_default();
-                save_path = unoccupied_file(&dir.join(name));
+                save_path = unoccupied_file_claimed(&dir.join(name), &claimed);
+                claimed.insert(save_path.clone());
             }
-            SaveType::SaveAs => {}
         }
 
         let src = get_file_path(&image.id, &image.ext);
-        match fs::copy(&src, &save_path) {
-            Ok(_) => saved_ids.push(image.id.clone()),
-            Err(err) => log::error!("failed to save {}: {err}", save_path.display()),
-        }
+        plan.push((image.id.clone(), src, save_path));
     }
 
-    saved_ids
+    plan.into_par_iter()
+        .filter_map(|(id, src, save_path)| match fs::copy(&src, &save_path) {
+            Ok(_) => Some(id),
+            Err(err) => {
+                log::error!("failed to save {}: {err}", save_path.display());
+                None
+            }
+        })
+        .collect()
 }
 
 pub fn save_file(image: &ImageFile, file_path: &Path) -> Result<(), String> {
