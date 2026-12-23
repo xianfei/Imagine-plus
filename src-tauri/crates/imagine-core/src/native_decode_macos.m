@@ -1,4 +1,5 @@
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreImage/CIRAWFilter.h>
 #import <CoreImage/CoreImage.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
@@ -96,7 +97,7 @@ static void extract_upright_exif_jpeg(NSURL *url, ImagineMacRawDecodeResult *out
         8,
         4,
         srgb,
-        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
+        (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big
     );
     CGColorSpaceRelease(srgb);
     if (bitmap == NULL) {
