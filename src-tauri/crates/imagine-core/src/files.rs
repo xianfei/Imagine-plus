@@ -1,9 +1,7 @@
-use std::collections::HashMap;
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::SystemTime;
 
 use md5::{Digest, Md5};
 use rayon::prelude::*;
@@ -16,48 +14,42 @@ pub fn tmpdir() -> PathBuf {
 
 pub fn clean_tmpdir() {
     crate::clear_memory_cache();
-    raw_stats().lock().unwrap_or_else(|e| e.into_inner()).clear();
     let dir = tmpdir();
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::create_dir_all(&dir);
 }
 
-static RAW_STATS: OnceLock<Mutex<HashMap<String, (u64, SystemTime)>>> = OnceLock::new();
-
-fn raw_stats() -> &'static Mutex<HashMap<String, (u64, SystemTime)>> {
-    RAW_STATS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn record_raw_stat(id: &str, len: u64, mtime: SystemTime) {
-    let mut map = raw_stats().lock().unwrap_or_else(|e| e.into_inner());
-    if map.len() >= 2048 && !map.contains_key(id) {
-        map.clear();
-    }
-    map.insert(id.to_owned(), (len, mtime));
-}
-
-/// Skip re-hashing multi-100 MB RAW files when size and mtime still match import time.
-/// Falls back to a full MD5 check whenever metadata changed or was evicted.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-pub(crate) fn verify_raw_unchanged(path: &Path, expected_id: &str) -> Result<(), String> {
-    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
-    let mtime = meta.modified().ok();
-    if let Some(mtime) = mtime {
-        let hit = raw_stats()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(expected_id)
-            .copied();
-        if hit == Some((meta.len(), mtime)) {
-            return Ok(());
+/// A RAW can be hundreds of MiB. Only fingerprint its path and stat fields.
+/// On macOS, the inode also distinguishes replacements that preserve timestamps.
+fn raw_id(path: &Path, meta: &fs::Metadata) -> String {
+    let mut stamp = Md5::new();
+    stamp.update(b"raw-stat-v1");
+    stamp.update(meta.len().to_le_bytes());
+    if let Ok(modified) = meta.modified() {
+        if let Ok(time) = modified.duration_since(std::time::UNIX_EPOCH) {
+            stamp.update(time.as_nanos().to_le_bytes());
         }
     }
-    let digest = md5_file(path).map_err(|e| e.to_string())?;
-    if !expected_id.ends_with(&digest) {
-        return Err("RAW file changed since import. Re-import the current file.".into());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        stamp.update(meta.dev().to_le_bytes());
+        stamp.update(meta.ino().to_le_bytes());
+        stamp.update(meta.ctime().to_le_bytes());
+        stamp.update(meta.ctime_nsec().to_le_bytes());
     }
-    if let Some(mtime) = mtime {
-        record_raw_stat(expected_id, meta.len(), mtime);
+    format!(
+        "{}{}",
+        md5_hex(path.to_string_lossy().as_bytes()),
+        hex::encode(stamp.finalize())
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn verify_raw_unchanged(path: &Path, expected_id: &str) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    if raw_id(path, &meta) != expected_id {
+        return Err("RAW file changed since import. Re-import the current file.".into());
     }
     Ok(())
 }
@@ -68,21 +60,6 @@ pub fn get_file_path(id: &str, ext: &str) -> PathBuf {
 
 fn md5_hex(data: &[u8]) -> String {
     hex::encode(Md5::digest(data))
-}
-
-/// Stream a file through MD5 (64 KiB buffer) without loading multi-100 MB RAW files into RAM.
-pub(crate) fn md5_file(path: &Path) -> std::io::Result<String> {
-    let mut file = fs::File::open(path)?;
-    let mut hasher = Md5::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex::encode(hasher.finalize()))
 }
 
 /// Check if an extension + header matches a camera RAW container.
@@ -253,24 +230,11 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
     // Keep RAW files in place: avoid copying 60–100+ MB into tmpdir and
     // preserve the real camera extension required by macOS ImageIO / CIRAWFilter.
     if ext == "raw" {
-        let Ok(before) = fs::metadata(file) else {
+        let Ok(meta) = fs::metadata(file) else {
             return Vec::new();
         };
-        let Ok(content_hash) = md5_file(file) else {
-            return Vec::new();
-        };
-        let id = format!("{}{}", md5_hex(path_str.as_bytes()), content_hash);
-        let size = match fs::metadata(file) {
-            Ok(after) => {
-                if let (Ok(m1), Ok(m2)) = (before.modified(), after.modified()) {
-                    if before.len() == after.len() && m1 == m2 {
-                        record_raw_stat(&id, after.len(), m2);
-                    }
-                }
-                after.len()
-            }
-            Err(_) => before.len(),
-        };
+        let id = raw_id(file, &meta);
+        let size = meta.len();
         let original = path_str.into_owned();
         return vec![ImageFile {
             id,
@@ -283,6 +247,7 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
             poster_url: None,
             page_index: None,
             page_count: None,
+            pdf_page_points: None,
             source_id: None,
             source_path: Some(original),
             is_hdr: Some(true),
@@ -304,12 +269,15 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
     }
 
     if ext == "pdf" {
-        let count = match crate::pdf::import(&id, content) {
-            Ok(n) => n,
+        let pdf = match crate::pdf::import(&id, content) {
+            Ok(pdf) => pdf,
             Err(err) => {
                 log::warn!("Could not read PDF {}: {err}", file.display());
                 return Vec::new();
             }
+        };
+        let Ok(count) = u32::try_from(pdf.pages().len()) else {
+            return Vec::new();
         };
         if count == 0 {
             return Vec::new();
@@ -344,6 +312,11 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
                 poster_url: None,
                 page_index: Some(page_idx),
                 page_count: Some(count),
+                pdf_page_points: pdf
+                    .pages()
+                    .get(page_idx as usize)
+                    .map(|page| page.render_dimensions())
+                    .filter(|(w, h)| w.is_finite() && h.is_finite()),
                 source_id: Some(id.clone()),
                 source_path: None,
                 is_hdr: None,
@@ -371,6 +344,7 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
         preview_url: None,
         page_index: None,
         page_count: None,
+        pdf_page_points: None,
         source_id: None,
         source_path: None,
         is_hdr,
@@ -563,6 +537,7 @@ mod tests {
                 poster_url: None,
                 page_index: None,
                 page_count: None,
+                pdf_page_points: None,
                 source_id: None,
                 source_path: None,
                 is_hdr: None,
@@ -578,6 +553,7 @@ mod tests {
                 poster_url: None,
                 page_index: None,
                 page_count: None,
+                pdf_page_points: None,
                 source_id: None,
                 source_path: None,
                 is_hdr: None,
@@ -621,42 +597,40 @@ mod tests {
     }
 
     #[test]
-    fn raw_identity_covers_middle_of_large_files() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("test.dng");
-        let mut data = vec![0; 512 * 1024];
-        data[..4].copy_from_slice(b"II*\0");
-        std::fs::write(&path, &data).unwrap();
-        let before = super::md5_file(&path).unwrap();
-        data[256 * 1024] = 1;
-        std::fs::write(&path, &data).unwrap();
-        assert_ne!(before, super::md5_file(&path).unwrap());
-    }
-
-    #[test]
-    fn verify_raw_unchanged_uses_stat_cache_and_catches_changes() {
+    fn raw_identity_uses_metadata_without_reading_the_raw_payload() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("shot.dng");
-        let mut data = vec![0; 128];
-        data[..4].copy_from_slice(b"II*\0");
-        std::fs::write(&path, &data).unwrap();
-
-        let digest = super::md5_file(&path).unwrap();
-        let id = format!("prefix{digest}");
-        let meta = std::fs::metadata(&path).unwrap();
-        super::record_raw_stat(&id, meta.len(), meta.modified().unwrap());
+        std::fs::write(&path, b"II*\0test").unwrap();
+        let id = super::raw_id(&path, &path.metadata().unwrap());
+        assert_eq!(id.len(), 64);
         assert!(super::verify_raw_unchanged(&path, &id).is_ok());
-
-        // Different length invalidates stat cache and triggers MD5 check.
-        data.push(7);
-        std::fs::write(&path, &data).unwrap();
+        std::fs::write(&path, b"II*\0longer").unwrap();
         assert!(super::verify_raw_unchanged(&path, &id).is_err());
+    }
 
-        // Restoring original content after clearing cache succeeds via MD5 fallback.
-        data.pop();
-        std::fs::write(&path, &data).unwrap();
-        super::raw_stats().lock().unwrap().remove(&id);
-        assert!(super::verify_raw_unchanged(&path, &id).is_ok());
+    #[cfg(unix)]
+    #[test]
+    fn raw_replacement_with_same_size_and_mtime_changes_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.dng");
+        let other = dir.path().join("replacement.dng");
+        std::fs::write(&path, b"II*\0first").unwrap();
+        let meta = path.metadata().unwrap();
+        let id = super::raw_id(&path, &meta);
+        std::fs::write(&other, b"II*\0other").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(meta.modified().unwrap())
+            .unwrap();
+        std::fs::rename(other, &path).unwrap();
+        assert_eq!(meta.len(), path.metadata().unwrap().len());
+        assert_eq!(
+            meta.modified().unwrap(),
+            path.metadata().unwrap().modified().unwrap()
+        );
+        assert!(super::verify_raw_unchanged(&path, &id).is_err());
     }
 
     #[test]

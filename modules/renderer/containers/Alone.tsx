@@ -61,14 +61,32 @@ function Comparison({ task, stage }: { task?: ITaskItem, stage: ImageStage }) {
     task?.previewPaused,
     false,
   )
+  const needsResult = stage !== ImageStage.beforeOptimized
+  const needsSource = stage !== ImageStage.afterOptimized
+  let loading: string | undefined
+  let error: string | undefined
+  if (task) {
+    if (needsResult && task.status === TaskStatus.FAIL) {
+      error = __('optimization_failed')
+    } else if (needsResult && task.status === TaskStatus.PENDING) {
+      loading = __('optimization_pending')
+    } else if (needsResult && task.status === TaskStatus.PROCESSING) {
+      loading = __('optimization_running')
+    } else if ((needsResult && (!task.optimized || after === null)) || (needsSource && before === null)) {
+      error = __('preview_failed')
+    } else if ((needsResult && !after) || (needsSource && !before)) {
+      loading = __('preview_loading')
+    }
+  }
   return (
     <ImageViewer
       key={task?.id}
-      src={stage === ImageStage.afterOptimized ? after : before}
-      beforeSrc={before}
-      afterSrc={after}
+      src={(needsSource ? before : after) ?? undefined}
+      beforeSrc={before ?? undefined}
+      afterSrc={after ?? undefined}
       compareMode={stage === ImageStage.compare}
-      loading={!!task}
+      loading={loading}
+      error={error}
     />
   )
 }

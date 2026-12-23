@@ -12,7 +12,7 @@ export default function usePreview(
   paused: boolean | undefined,
   thumbnail: boolean,
 ) {
-  const [loaded, setLoaded] = useState<{ key: string, url: string }>()
+  const [loaded, setLoaded] = useState<{ key: string, url: string | null }>()
   const fallback = paused && image?.posterUrl ? image.posterUrl : image?.previewUrl ?? image?.url
   const needsDecode = image && [SupportedExt.pdf, SupportedExt.heic, SupportedExt.raw].includes(image.ext)
   const request = image && !image.posterUrl && !image.previewUrl && imagineAPI?.preview
@@ -35,7 +35,10 @@ export default function usePreview(
       work.then((url) => {
         if (!cancelled) setLoaded({ key, url })
       }).catch(() => {
-        if (!cancelled && fallback) setLoaded({ key, url: fallback })
+        // A PDF or RAW source cannot be displayed directly by an img tag.
+        // null is a terminal failure, undefined means still waiting.
+        const unsupported = image.ext === SupportedExt.pdf || image.ext === SupportedExt.raw
+        if (!cancelled) setLoaded({ key, url: unsupported ? null : fallback || null })
       })
     }, thumbnail ? 75 : 0)
     return () => {

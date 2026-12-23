@@ -31,6 +31,9 @@ pub struct ImageFile {
     pub page_index: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_count: Option<u32>,
+    /// Rotated page dimensions in points, also available after PDF cache eviction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdf_page_points: Option<(f32, f32)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

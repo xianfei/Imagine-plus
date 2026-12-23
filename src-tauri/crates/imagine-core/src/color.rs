@@ -438,13 +438,50 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
+// Walk JPEG metadata up to the first scan. A large EXIF/ICC block can put
+// the actual gain-map signal well beyond the first 64 KiB.
+fn jpeg_has_gain_map(bytes: &[u8]) -> bool {
+    let Some(mut rest) = bytes.strip_prefix(b"\xff\xd8") else {
+        return false;
+    };
+    while let [0xff, marker, tail @ ..] = rest {
+        match *marker {
+            0xff => {
+                rest = &rest[1..];
+                continue;
+            }
+            0xda | 0xd9 => break,
+            0x01 | 0xd0..=0xd7 => {
+                rest = tail;
+                continue;
+            }
+            _ => {}
+        }
+        let [hi, lo, ..] = tail else { break };
+        let len = usize::from(u16::from_be_bytes([*hi, *lo]));
+        let Some(payload) = tail.get(2..len) else {
+            break;
+        };
+        if (*marker == 0xe1
+            && (contains_ascii_ignore_case(payload, b"hdrgainmap")
+                || contains_ascii_ignore_case(payload, b"hdrgm:version")))
+            || (*marker == 0xe2 && payload.starts_with(b"urn:iso:std:iso:ts:21496:-1\0"))
+        {
+            return true;
+        }
+        rest = &tail[len..];
+    }
+    false
+}
+
 fn scan_isobmff_hdr(slice: &[u8], depth: u8) -> bool {
     if depth > 6 {
         return false;
     }
     let mut pos = 0usize;
     while pos + 8 <= slice.len() {
-        let size32 = u32::from_be_bytes([slice[pos], slice[pos + 1], slice[pos + 2], slice[pos + 3]]);
+        let size32 =
+            u32::from_be_bytes([slice[pos], slice[pos + 1], slice[pos + 2], slice[pos + 3]]);
         let kind = &slice[pos + 4..pos + 8];
         let (header, box_len) = if size32 == 1 {
             if pos + 16 > slice.len() {
@@ -486,6 +523,26 @@ fn scan_isobmff_hdr(slice: &[u8], depth: u8) -> bool {
             {
                 return true;
             }
+            // ISO 21496-1 uses an item type inside meta/iinf/infe. The
+            // FullBox version determines the width of the count and item ID.
+            b"iinf" if body.len() >= 6 => {
+                let start = if body[0] == 0 { 6 } else { 8 };
+                if let Some(entries) = body.get(start..) {
+                    if scan_isobmff_hdr(entries, depth + 1) {
+                        return true;
+                    }
+                }
+            }
+            b"infe" => {
+                let item_type = match body.first() {
+                    Some(2) => body.get(8..12),
+                    Some(3) => body.get(10..14),
+                    _ => None,
+                };
+                if item_type == Some(b"tmap") {
+                    return true;
+                }
+            }
             b"tmap" => return true,
             b"auxC" if body.len() > 4 && contains_ascii_ignore_case(&body[4..], b"hdrgainmap") => {
                 return true;
@@ -523,11 +580,7 @@ pub fn probe_hdr_or_high_bit_depth(bytes: &[u8], ext: &str) -> bool {
                     .is_some_and(|c| c.transfer_function == 16 || c.transfer_function == 18)
         }
         "heic" | "avif" => scan_isobmff_hdr(bytes, 0),
-        "jpg" => {
-            let head = &bytes[..bytes.len().min(65_536)];
-            contains_ascii_ignore_case(head, b"hdrgainmap")
-                || contains_ascii_ignore_case(head, b"hdrgm:version")
-        }
+        "jpg" => jpeg_has_gain_map(bytes),
         _ => false,
     }
 }
@@ -938,6 +991,56 @@ mod tests {
     }
 
     #[test]
+    fn detects_iso_gain_map_on_an_eight_bit_heic_base() {
+        let base = heifer::Image::new(128, 128, 8, false, [124, 97, 73, 255].repeat(128 * 128));
+        let hdr = heifer::HdrImage::new(128, 128, 4., vec![2.; 128 * 128 * 3]);
+        let opts = heifer::EncodeOptions::new();
+        let encoded = heifer::encode_hdr(&base, &hdr, &opts).unwrap();
+        assert!(heifer::read_gain_map(&encoded).unwrap().is_some());
+        assert!(super::probe_hdr_or_high_bit_depth(&encoded, "heic"));
+        let plain = heifer::encode(&base, &opts).unwrap();
+        assert!(!super::probe_hdr_or_high_bit_depth(&plain, "heic"));
+    }
+
+    #[test]
+    fn detects_wide_item_ids_without_matching_names_or_truncated_boxes() {
+        let mut entry = vec![3, 0, 0, 0, 0, 1, 0, 1, 0, 0];
+        let wrap = |entry: &[u8]| {
+            let mut infos = vec![1, 0, 0, 0, 0, 0, 0, 1];
+            infos.extend(make_box(b"infe", entry));
+            let mut meta = vec![0; 4];
+            meta.extend(make_box(b"iinf", &infos));
+            make_box(b"meta", &meta)
+        };
+        entry.extend(b"av01tmap\0");
+        assert!(!super::probe_hdr_or_high_bit_depth(&wrap(&entry), "avif"));
+        entry[10..14].copy_from_slice(b"tmap");
+        assert!(super::probe_hdr_or_high_bit_depth(&wrap(&entry), "avif"));
+        assert!(!super::probe_hdr_or_high_bit_depth(
+            &wrap(&entry[..13]),
+            "avif"
+        ));
+    }
+
+    #[test]
+    fn jpeg_gain_maps_are_found_in_metadata_only() {
+        let mut jpeg = b"\xff\xd8\xff\xe2\xff\xff".to_vec();
+        jpeg.resize(4 + 65535, 0);
+        let meta = b"urn:iso:std:iso:ts:21496:-1\0";
+        jpeg.extend([0xff, 0xe2, 0, (meta.len() + 2) as u8]);
+        jpeg.extend(meta);
+        assert!(super::probe_hdr_or_high_bit_depth(&jpeg, "jpg"));
+        assert!(!super::probe_hdr_or_high_bit_depth(
+            b"\xff\xd8\xff\xdaHDRGainMap",
+            "jpg"
+        ));
+        assert!(!super::probe_hdr_or_high_bit_depth(
+            b"\xff\xd8\xff\xe1\0\x01",
+            "jpg"
+        ));
+    }
+
+    #[test]
     fn probe_hdr_or_high_bit_depth_detects_formats_and_boxes() {
         assert!(super::probe_hdr_or_high_bit_depth(&[], "raw"));
         assert!(!super::probe_hdr_or_high_bit_depth(&[], "pdf"));
@@ -980,9 +1083,12 @@ mod tests {
         assert!(super::probe_hdr_or_high_bit_depth(&png_pq, "png"));
 
         // JPEG plain vs gain-map XMP
-        assert!(!super::probe_hdr_or_high_bit_depth(b"\xff\xd8\xff\xe0plain", "jpg"));
+        assert!(!super::probe_hdr_or_high_bit_depth(
+            b"\xff\xd8\xff\xe0plain",
+            "jpg"
+        ));
         assert!(super::probe_hdr_or_high_bit_depth(
-            b"\xff\xd8\xff\xe1<x:xmp hdrgm:Version=\"1.0\"/>",
+            b"\xff\xd8\xff\xe1\x00\x1e<x:xmp hdrgm:Version=\"1.0\"/>",
             "jpg"
         ));
 

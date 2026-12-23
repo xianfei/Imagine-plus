@@ -4,6 +4,7 @@ import classnames from 'classnames'
 import { ReactCompareSlider, ReactCompareSliderImage } from 'react-compare-slider'
 import { getWheelFromEvent, eventOffset } from '../utils/dom-event'
 import { coop } from '../../common/utils'
+import __ from '../../locales'
 import RadioGroup from './RadioGroup'
 import Icon from './Icon'
 
@@ -16,7 +17,8 @@ interface ImageViewerProps {
   beforeSrc?: string
   afterSrc?: string
   compareMode?: boolean
-  loading?: boolean
+  loading?: string
+  error?: string
 }
 
 interface ImageViewerState {
@@ -75,6 +77,13 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
     this.backdrop?.addEventListener('wheel', this.handleWheel, { passive: false })
     document.addEventListener('mousemove', this.handleMouseMove)
     document.addEventListener('mouseup', this.handleMouseUp)
+  }
+
+  componentDidUpdate(prev: ImageViewerProps) {
+    if (this.state.imageError && (prev.beforeSrc !== this.props.beforeSrc
+      || prev.afterSrc !== this.props.afterSrc || prev.src !== this.props.src)) {
+      this.setState({ imageError: false })
+    }
   }
 
   componentWillUnmount() {
@@ -221,11 +230,14 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
     } = this.state
 
     const {
-      compareMode, beforeSrc, afterSrc, src, loading,
+      compareMode, beforeSrc, afterSrc, src, loading, error,
     } = this.props
 
-    if (imageError) {
-      return <div className="image-fail">FAILED</div>
+    if (error || imageError) {
+      return <div role="alert" className="image-fail">{error || __('preview_failed')}</div>
+    }
+    if (loading) {
+      return <div className="image-loading" role="status">{loading}</div>
     }
 
     if (compareMode && beforeSrc && afterSrc) {
@@ -239,6 +251,7 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
             itemOne={(
               <ReactCompareSliderImage
                 src={beforeSrc}
+                onError={this.handleImageError}
                 alt="Before optimization"
                 style={{ objectFit: 'contain' }}
               />
@@ -246,6 +259,7 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
             itemTwo={(
               <ReactCompareSliderImage
                 src={afterSrc}
+                onError={this.handleImageError}
                 alt="After optimization"
                 style={{ objectFit: 'contain' }}
               />
@@ -284,10 +298,6 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
       )
     }
     this.image = null
-
-    if (loading) {
-      return <div className="image-loading" aria-label="Loading" />
-    }
 
     return null
   }

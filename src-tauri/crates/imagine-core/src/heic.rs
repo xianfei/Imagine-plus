@@ -6,7 +6,6 @@ use image::{
     codecs::png::{CompressionType, FilterType, PngEncoder},
     ImageEncoder, RgbaImage,
 };
-use rayon::prelude::*;
 
 use img_parts::Bytes;
 
@@ -52,65 +51,34 @@ pub fn decode_still(bytes: &[u8]) -> Result<(PixelBuffer, Meta), String> {
     Ok((PixelBuffer::Rgba8(rgba), meta))
 }
 
-/// Write an 8-bit preview PNG atomically with fast compression and RGB8 when opaque,
-/// preserving an optional ICC profile.
+/// Keep borrowed RGBA pixels and ICC data for both encoder settings. Alpha
+/// sampling is only a filter hint: even a single unsampled transparent pixel
+/// is preserved. Avoid a full alpha pass and a separate RGB allocation.
 pub fn write_rgba_preview(
     rgba: &RgbaImage,
     icc: Option<&[u8]>,
     path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (width, height) = rgba.dimensions();
-    let raw = rgba.as_raw();
-    let opaque = raw.par_chunks_exact(4).with_min_len(4096).all(|px| px[3] == 255);
     let temp = tempfile::NamedTempFile::new_in(crate::files::tmpdir())?;
     {
         let mut writer = BufWriter::new(temp.as_file());
-        if let Some(profile) = icc {
-            let mut encoder = PngEncoder::new_with_quality(
-                &mut writer,
-                CompressionType::Fast,
-                FilterType::Sub,
-            );
-            encoder.set_icc_profile(profile.to_vec())?;
-            if opaque {
-                let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
-                for px in raw.chunks_exact(4) {
-                    rgb.extend_from_slice(&px[..3]);
-                }
-                encoder.write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)?;
-            } else {
-                encoder.write_image(raw, width, height, image::ExtendedColorType::Rgba8)?;
-            }
+        let raw = rgba.as_raw();
+        let stride = (raw.len() / 4 / 256).max(1);
+        let transparent = raw.chunks_exact(4).step_by(stride).any(|px| px[3] != 255);
+        let mut encoder = if transparent {
+            PngEncoder::new_with_quality(&mut writer, CompressionType::Fast, FilterType::Sub)
         } else {
-            let mut encoder = png::Encoder::new(&mut writer, width, height);
-            encoder.set_color(if opaque {
-                png::ColorType::Rgb
-            } else {
-                png::ColorType::Rgba
-            });
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder.set_compression(png::Compression::Fast);
-            encoder.set_filter(png::Filter::Sub);
-            let mut png_writer = encoder.write_header()?;
-            if opaque {
-                let row_len = (width as usize) * 4;
-                let mut row_buf = vec![0u8; (width as usize) * 3];
-                {
-                    let mut stream = png_writer.stream_writer()?;
-                    for src_row in raw.chunks_exact(row_len) {
-                        for (dst, src) in row_buf.chunks_exact_mut(3).zip(src_row.chunks_exact(4)) {
-                            dst.copy_from_slice(&src[..3]);
-                        }
-                        stream.write_all(&row_buf)?;
-                    }
-                    stream.finish()?;
-                }
-                png_writer.finish()?;
-            } else {
-                png_writer.write_image_data(raw)?;
-                png_writer.finish()?;
-            }
+            PngEncoder::new(&mut writer)
+        };
+        if let Some(profile) = icc {
+            encoder.set_icc_profile(profile.to_vec())?;
         }
+        encoder.write_image(
+            raw,
+            rgba.width(),
+            rgba.height(),
+            image::ExtendedColorType::Rgba8,
+        )?;
         writer.flush()?;
     }
     temp.persist(path)?;
@@ -197,18 +165,28 @@ mod tests {
     use image::Rgba;
 
     #[test]
-    fn write_rgba_preview_uses_rgb_for_opaque_and_preserves_alpha_and_icc() {
+    fn write_rgba_preview_preserves_pixels_alpha_and_icc() {
         let _ = std::fs::create_dir_all(crate::files::tmpdir());
         let dir = tempfile::tempdir().unwrap();
 
-        let opaque = RgbaImage::from_fn(16, 12, |x, y| Rgba([x as u8 * 10, y as u8 * 15, 200, 255]));
+        let opaque =
+            RgbaImage::from_fn(16, 12, |x, y| Rgba([x as u8 * 10, y as u8 * 15, 200, 255]));
         let opaque_path = dir.path().join("opaque.png");
         write_rgba_preview(&opaque, None, &opaque_path).unwrap();
         let opaque_bytes = std::fs::read(&opaque_path).unwrap();
         let decoder = png::Decoder::new(std::io::Cursor::new(&opaque_bytes));
         let reader = decoder.read_info().unwrap();
-        assert_eq!(reader.info().color_type, png::ColorType::Rgb);
-        assert_eq!(image::load_from_memory(&opaque_bytes).unwrap().to_rgba8(), opaque);
+        assert_eq!(reader.info().color_type, png::ColorType::Rgba);
+        assert_eq!(
+            image::load_from_memory(&opaque_bytes).unwrap().to_rgba8(),
+            opaque
+        );
+
+        let mut sparse = RgbaImage::from_pixel(128, 128, Rgba([42, 61, 37, 255]));
+        sparse.get_pixel_mut(1, 0)[3] = 18;
+        let sparse_path = dir.path().join("sparse.png");
+        write_rgba_preview(&sparse, None, &sparse_path).unwrap();
+        assert_eq!(image::open(sparse_path).unwrap().to_rgba8(), sparse);
 
         let transparent = RgbaImage::from_fn(8, 8, |x, y| {
             Rgba([x as u8 * 20, y as u8 * 20, 120, if x < 4 { 0 } else { 255 }])

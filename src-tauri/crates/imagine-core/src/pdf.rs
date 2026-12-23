@@ -29,9 +29,8 @@ fn document(
     })
 }
 
-pub(crate) fn import(source_id: &str, bytes: Vec<u8>) -> Result<u32, String> {
-    let pdf = document(source_id, || Ok(bytes))?;
-    u32::try_from(pdf.pages().len()).map_err(|_| "PDF has too many pages".into())
+pub(crate) fn import(source_id: &str, bytes: Vec<u8>) -> Result<Arc<Pdf>, String> {
+    document(source_id, || Ok(bytes))
 }
 
 /// Detect a PDF file by scanning for the `%PDF-` signature in the first 1 KiB
@@ -110,6 +109,18 @@ fn compute_scale(
     }
 
     Ok((scale, scale))
+}
+
+/// Use the rasterizer's scaling and safety limits, including resize, exactly once.
+pub(crate) fn page_pixels(
+    (w, h): (f32, f32),
+    dpi: u32,
+    resize: Option<&ResizeOptions>,
+) -> Option<usize> {
+    let (sx, sy) = compute_scale(w, h, dpi, resize).ok()?;
+    let width = (w * sx).ceil().max(1.0) as usize;
+    let height = (h * sy).ceil().max(1.0) as usize;
+    Some(width.saturating_mul(height).min(MAX_PIXELS as usize))
 }
 
 /// Rasterize a single PDF page to straight (unpremultiplied) RGBA8 pixels,
@@ -328,6 +339,7 @@ mod tests {
         let path = dir.path().join("grid.pdf");
         fs::write(&path, make_two_page_pdf()).unwrap();
         let pages = files::save_files_tmp(&[path]);
+        assert_eq!(pages[0].pdf_page_points, Some((100., 100.)));
         let mut options = OptimizeOptions {
             export_ext: Some("jpg".into()),
             pdf_dpi: Some(72),

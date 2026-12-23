@@ -135,19 +135,13 @@ fn estimate(
         "pdf" if output == "thumbnail" => 640 * 640,
         "pdf" => {
             let dpi = options.pdf_dpi.unwrap_or(150).clamp(36, 600) as usize;
-            let mut pdf_pixels = dpi
-                .saturating_mul(dpi)
-                .saturating_mul(150)
-                .clamp(1_000_000, 64_000_000);
-            if let Some(resize) = options
-                .resize
-                .as_ref()
-                .filter(|r| r.enabled && r.mode == "LONG_EDGE")
-            {
-                let side = resize.value.max(1) as usize;
-                pdf_pixels = pdf_pixels.min(side.saturating_mul(side));
-            }
-            pdf_pixels
+            // Older clients may not carry dimensions. Keep the DPI estimate for them.
+            image
+                .pdf_page_points
+                .and_then(|points| {
+                    crate::pdf::page_pixels(points, dpi as u32, options.resize.as_ref())
+                })
+                .unwrap_or_else(|| (dpi * dpi * 150).clamp(1_000_000, 64_000_000))
         }
         _ => image::image_dimensions(path)
             .map_or(16_000_000, |(w, h)| (w as usize).saturating_mul(h as usize)),
@@ -156,11 +150,12 @@ fn estimate(
     if heavy_encode || image.poster_url.is_some() {
         bytes = bytes.saturating_add(pixels.saturating_mul(16));
     }
-    if let Some(resize) = options
-        .resize
-        .as_ref()
-        .filter(|r| r.enabled && r.mode == "SCALE" && r.value > 100)
-    {
+    if let Some(resize) = options.resize.as_ref().filter(|r| {
+        r.enabled
+            && r.mode == "SCALE"
+            && r.value > 100
+            && (input != "pdf" || (image.pdf_page_points.is_none() && output != "thumbnail"))
+    }) {
         bytes = (bytes / 10_000 + 1)
             .saturating_mul(resize.value as usize)
             .saturating_mul(resize.value as usize);
@@ -203,6 +198,7 @@ mod tests {
             poster_url: None,
             page_index: None,
             page_count: None,
+            pdf_page_points: None,
             source_id: None,
             source_path: None,
             is_hdr: None,
@@ -217,6 +213,34 @@ mod tests {
         assert!(!used.fits(Cost { bytes: 41, cpu: 1 }, limit));
         assert!(!used.fits(Cost { bytes: 1, cpu: 4 }, limit));
         assert!(Cost::default().fits(Cost { bytes: 101, cpu: 5 }, limit));
+    }
+
+    #[test]
+    fn pdf_cost_follows_rendered_page_size_and_counts_resize_once() {
+        let path = std::path::Path::new("unused");
+        let mut image = sample_image("pdf");
+        let mut opts = OptimizeOptions::default();
+        image.pdf_page_points = Some((595., 842.));
+        let a4 = estimate(&image, "png", &opts, path);
+        assert_eq!(a4.cpu, 1);
+        assert!(a4.bytes < 40 * MIB);
+        image.pdf_page_points = Some((2384., 3370.));
+        let a0 = estimate(&image, "png", &opts, path);
+        assert!(a0.bytes >= 4967 * 7021 * 12);
+        assert!(a0.cpu <= 2);
+        opts.resize = Some(crate::types::ResizeOptions {
+            enabled: true,
+            mode: "LONG_EDGE".into(),
+            value: 1600,
+        });
+        assert!(estimate(&image, "png", &opts, path).bytes < 32 * MIB);
+        opts.resize = Some(crate::types::ResizeOptions {
+            enabled: true,
+            mode: "SCALE".into(),
+            value: 200,
+        });
+        assert!(estimate(&image, "png", &opts, path).bytes < 740 * MIB);
+        assert_eq!(estimate(&image, "thumbnail", &opts, path).bytes, 16 * MIB);
     }
 
     #[test]

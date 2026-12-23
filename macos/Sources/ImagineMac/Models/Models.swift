@@ -103,6 +103,7 @@ struct ImageFile: Codable, Equatable, Sendable {
     var posterUrl: String?
     let pageIndex: Int?
     let pageCount: Int?
+    var pdfPagePoints: [Float]?
     let sourceId: String?
     let sourcePath: String?
     var isHdr: Bool?

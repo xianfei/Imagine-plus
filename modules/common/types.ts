@@ -101,6 +101,7 @@ export interface IImageFile {
   /** PDF page metadata when expanded from a multi-page PDF document */
   pageIndex?: number
   pageCount?: number
+  pdfPagePoints?: [number, number]
   sourceId?: string
   sourcePath?: string
 }
