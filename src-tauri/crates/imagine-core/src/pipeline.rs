@@ -102,18 +102,44 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
                     .unwrap_or(&image_file.original_name),
             );
             let inter = heic_preview.as_ref().unwrap();
-            if !inter.exists() {
-                native_decode::decode_to_png(&raw_path, inter)?;
-            }
+            let mut decoded_from_raw = false;
+            let (buf, mut meta) = if !inter.exists() {
+                match native_decode::decode_raw(&raw_path) {
+                    Ok((buf, meta)) => {
+                        if let PixelBuffer::Rgba16 {
+                            width,
+                            height,
+                            data,
+                            ..
+                        } = &buf
+                        {
+                            color::write_rgba16_png(*width, *height, data, &meta, inter)?;
+                        }
+                        decoded_from_raw = true;
+                        (buf, meta)
+                    }
+                    Err(err) => {
+                        log::warn!(
+                            "Core Image RAW decode failed for {}, falling back to sips: {err}",
+                            raw_path.display()
+                        );
+                        native_decode::decode_to_png(&raw_path, inter)?;
+                        let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
+                        decode_image_bytes(&png_bytes, "png")?
+                    }
+                }
+            } else {
+                let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
+                decode_image_bytes(&png_bytes, "png")?
+            };
             dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
-            let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
-            let (buf, mut meta) = decode_image_bytes(&png_bytes, "png")?;
             let keep_metadata = options.keep_metadata.unwrap_or(true);
             if !keep_metadata {
                 meta.icc = None;
                 meta.exif = None;
             }
-            let buf = if export_ext == "heic" {
+            let buf = if export_ext == "heic" && !decoded_from_raw {
+                let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
                 apply_exif_orientation(buf, &png_bytes)
             } else {
                 buf
@@ -213,14 +239,21 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
                         data,
                         ..
                     } => {
-                        let (preview_rgba, preview_icc) =
-                            color::convert_16bit_to_srgb8(*width, *height, data, &raw_meta, true);
-                        crate::heic::write_rgba_preview(
-                            &preview_rgba,
-                            preview_icc.as_deref(),
-                            inter,
-                        )
-                        .map_err(|e| e.to_string())?;
+                        if cfg!(any(target_os = "macos", target_os = "windows"))
+                            && raw_meta.cicp.is_some_and(|c| c.is_hdr())
+                        {
+                            color::write_rgba16_png(*width, *height, data, &raw_meta, inter)?;
+                        } else {
+                            let (preview_rgba, preview_icc) = color::convert_16bit_to_srgb8(
+                                *width, *height, data, &raw_meta, true,
+                            );
+                            crate::heic::write_rgba_preview(
+                                &preview_rgba,
+                                preview_icc.as_deref(),
+                                inter,
+                            )
+                            .map_err(|e| e.to_string())?;
+                        }
                     }
                 }
             }
@@ -1027,6 +1060,188 @@ mod tests {
             .into_rgba8();
         assert!(rgba.get_pixel(5, 48)[3] < 10);
         assert!(rgba.get_pixel(80, 48)[3] > 245);
+    }
+
+    #[test]
+    fn linear_bt2020_f16_hdr_and_sdr_pipeline_roundtrip() {
+        let _ = fs::create_dir_all(tmpdir());
+        let (width, height) = (64u32, 64u32);
+
+        // HDR synthetic buffer: left half diffuse white (1.0), right half HDR highlight (4.0)
+        // in IEEE 754 binary16: 1.0 = 0x3C00, 4.0 = 0x4400
+        let mut hdr_f16 = Vec::with_capacity((width * height * 4) as usize);
+        for _y in 0..height {
+            for x in 0..width {
+                let v: u16 = if x < width / 2 { 0x3C00 } else { 0x4400 };
+                hdr_f16.extend_from_slice(&[v, v, v, 0x3C00]);
+            }
+        }
+        let (hdr_buf, hdr_cicp, hdr_icc) =
+            color::linear_bt2020_f16_to_rgba16(width, height, &hdr_f16).unwrap();
+        assert_eq!(
+            hdr_cicp,
+            Some(Cicp {
+                color_primaries: 9,
+                transfer_characteristics: 16,
+                matrix_coefficients: 0,
+                full_range: true,
+            })
+        );
+        assert!(hdr_icc.is_none());
+
+        // Minimal synthetic Exif payload (Exif\0\0 + little-endian TIFF header)
+        let synthetic_exif = img_parts::Bytes::from_static(b"Exif\0\0II*\0\x08\0\0\0\0\0\0\0\0\0");
+        let hdr_meta = Meta {
+            icc: hdr_icc,
+            exif: Some(synthetic_exif),
+            cicp: hdr_cicp,
+        };
+        let hdr_png_path = get_file_path("t-raw-hdr-inter", "png");
+        let PixelBuffer::Rgba16 { data, .. } = &hdr_buf else {
+            panic!("expected Rgba16 buffer for HDR input");
+        };
+        color::write_rgba16_png(width, height, data, &hdr_meta, &hdr_png_path).unwrap();
+
+        let png_bytes = fs::read(&hdr_png_path).unwrap();
+        let (reloaded_buf, reloaded_meta) = decode_image_bytes(&png_bytes, "png").unwrap();
+        assert_eq!(reloaded_buf.bit_depth(), 16);
+        assert_eq!(
+            reloaded_meta.cicp,
+            Some(Cicp {
+                color_primaries: 9,
+                transfer_characteristics: 16,
+                matrix_coefficients: 0,
+                full_range: true,
+            })
+        );
+        assert!(reloaded_meta.exif.is_some());
+
+        let hdr_src = ImageFile {
+            id: "t-raw-hdr-inter".into(),
+            url: hdr_png_path.to_string_lossy().into_owned(),
+            size: png_bytes.len() as u64,
+            ext: "png".into(),
+            original_name: "/tmp/hdr_raw.png".into(),
+            source_preview_url: None,
+            preview_url: None,
+            poster_url: None,
+            page_index: None,
+            page_count: None,
+            source_id: None,
+            source_path: None,
+        };
+
+        let avif_out = optimize(
+            &hdr_src,
+            &OptimizeOptions {
+                export_ext: Some("avif".into()),
+                quality: Some(80),
+                keep_10bit: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (avif_buf, avif_meta) = decode_avif_still(&fs::read(&avif_out.url).unwrap()).unwrap();
+        assert_eq!(avif_buf.bit_depth(), 10);
+        assert_eq!(avif_meta.cicp.map(|c| c.color_primaries), Some(9));
+        assert_eq!(avif_meta.cicp.map(|c| c.transfer_characteristics), Some(16));
+        assert!(avif_meta.exif.is_some());
+        if let PixelBuffer::Rgba16 {
+            width: aw,
+            data: adata,
+            ..
+        } = avif_buf
+        {
+            let left_idx = (32 * aw as usize + 16) * 4;
+            let right_idx = (32 * aw as usize + 48) * 4;
+            assert!(
+                adata[right_idx] > adata[left_idx],
+                "4x HDR highlight ({}) must stay brighter than 1x white ({})",
+                adata[right_idx],
+                adata[left_idx]
+            );
+        } else {
+            panic!("expected 10-bit AVIF decoded as Rgba16");
+        }
+
+        let jpg_out = optimize(
+            &hdr_src,
+            &OptimizeOptions {
+                export_ext: Some("jpg".into()),
+                quality: Some(90),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let jpg_img = image::open(files::get_file_path(&jpg_out.id, "jpg"))
+            .unwrap()
+            .into_rgb8();
+        let px_white = jpg_img.get_pixel(16, 32).0;
+        assert!(
+            px_white[0] > 220 && px_white[1] > 220 && px_white[2] > 220,
+            "diffuse white must tone-map brightly, got {px_white:?}"
+        );
+
+        // SDR synthetic buffer (peak 1.0 <= 1.03) -> Display P3 (12/13/0/1)
+        let mut sdr_f16 = Vec::with_capacity((width * height * 4) as usize);
+        for _ in 0..(width * height) {
+            // 0.5 = 0x3800, 1.0 = 0x3C00
+            sdr_f16.extend_from_slice(&[0x3800, 0x3800, 0x3C00, 0x3C00]);
+        }
+        let (sdr_buf, sdr_cicp, sdr_icc) =
+            color::linear_bt2020_f16_to_rgba16(width, height, &sdr_f16).unwrap();
+        assert_eq!(
+            sdr_cicp,
+            Some(Cicp {
+                color_primaries: 12,
+                transfer_characteristics: 13,
+                matrix_coefficients: 0,
+                full_range: true,
+            })
+        );
+        assert!(sdr_icc.is_some());
+        let sdr_png_path = get_file_path("t-raw-sdr-inter", "png");
+        let PixelBuffer::Rgba16 { data: sdata, .. } = &sdr_buf else {
+            panic!("expected Rgba16 buffer for SDR input");
+        };
+        let sdr_meta = Meta {
+            icc: sdr_icc,
+            exif: None,
+            cicp: sdr_cicp,
+        };
+        color::write_rgba16_png(width, height, sdata, &sdr_meta, &sdr_png_path).unwrap();
+        let sdr_src = ImageFile {
+            id: "t-raw-sdr-inter".into(),
+            url: sdr_png_path.to_string_lossy().into_owned(),
+            size: fs::metadata(&sdr_png_path).unwrap().len(),
+            ext: "png".into(),
+            original_name: "/tmp/sdr_raw.png".into(),
+            source_preview_url: None,
+            preview_url: None,
+            poster_url: None,
+            page_index: None,
+            page_count: None,
+            source_id: None,
+            source_path: None,
+        };
+        let sdr_avif = optimize(
+            &sdr_src,
+            &OptimizeOptions {
+                export_ext: Some("avif".into()),
+                quality: Some(80),
+                keep_10bit: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (sdr_avif_buf, sdr_avif_meta) =
+            decode_avif_still(&fs::read(&sdr_avif.url).unwrap()).unwrap();
+        assert_eq!(sdr_avif_buf.bit_depth(), 10);
+        assert_eq!(sdr_avif_meta.cicp.map(|c| c.color_primaries), Some(12));
+        assert_eq!(
+            sdr_avif_meta.cicp.map(|c| c.transfer_characteristics),
+            Some(13)
+        );
     }
 
     #[cfg(not(target_os = "macos"))]

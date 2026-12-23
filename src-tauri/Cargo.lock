@@ -2303,6 +2303,7 @@ dependencies = [
 name = "imagine-core"
 version = "0.13.0"
 dependencies = [
+ "cc",
  "fast_image_resize",
  "gif",
  "hayro",

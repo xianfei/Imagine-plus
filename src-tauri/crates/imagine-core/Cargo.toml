@@ -36,3 +36,6 @@ ravif = "0.13.0"
 
 [target.'cfg(all(target_os = "windows", target_arch = "aarch64"))'.dependencies]
 ravif = { version = "0.13.0", default-features = false, features = ["threading"] }
+
+[build-dependencies]
+cc = "1"

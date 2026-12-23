@@ -462,3 +462,268 @@ fn scan_boxes_for_nclx(slice: &[u8], depth: u8) -> Option<Cicp> {
     }
     None
 }
+
+/// Convert an IEEE 754 binary16 (half-precision float) bit pattern to `f32`.
+#[inline]
+pub fn f16_to_f32(bits: u16) -> f32 {
+    let sign = u32::from(bits & 0x8000) << 16;
+    let exp = u32::from((bits >> 10) & 0x1F);
+    let mant = u32::from(bits & 0x03FF);
+
+    let f32_bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            // Subnormal binary16 -> normalize into binary32
+            let mut e = 113u32; // 127 - 14
+            let mut m = mant;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x03FF;
+            sign | (e << 23) | (m << 13)
+        }
+    } else if exp == 0x1F {
+        // Infinity or NaN
+        sign | 0x7F80_0000 | (mant << 13)
+    } else {
+        // Normal binary16
+        sign | ((exp + 112) << 23) | (mant << 13)
+    };
+
+    f32::from_bits(f32_bits)
+}
+
+/// SMPTE ST.2084 (PQ) OETF mapping normalized linear luminance relative to 10,000 nits
+/// into display-encoded PQ [0, 1]. Exact inverse of `pq_eotf`.
+#[inline]
+pub fn pq_oetf(y: f32) -> f32 {
+    const M1: f32 = 2610.0 / 16384.0;
+    const M2: f32 = (2523.0 / 4096.0) * 128.0;
+    const C1: f32 = 3424.0 / 4096.0;
+    const C2: f32 = (2413.0 / 4096.0) * 32.0;
+    const C3: f32 = (2392.0 / 4096.0) * 32.0;
+
+    let l = y.clamp(0.0, 1.0).powf(M1);
+    let num = C1 + C2 * l;
+    let den = 1.0 + C3 * l;
+    (num / den).powf(M2).clamp(0.0, 1.0)
+}
+
+/// Convert a top-down premultiplied Extended Linear BT.2020 RGBA16F buffer (from
+/// Core Image `CIRAWFilter`) into a 16-bit integer `PixelBuffer`:
+/// - If HDR highlights (`peak > 1.03`) are present, encode as BT.2100 PQ
+///   (anchored at BT.2408 203-nit SDR diffuse white, CICP `9/16/0/1`).
+/// - Otherwise (pure SDR scene), convert linear BT.2020 -> linear Display P3 (D65),
+///   apply the sRGB transfer function, and attach Display P3 CICP + ICC (`12/13/0/1`).
+pub fn linear_bt2020_f16_to_rgba16(
+    width: u32,
+    height: u32,
+    rgba_f16: &[u16],
+) -> Result<(PixelBuffer, Option<Cicp>, Option<Bytes>), String> {
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("RAW dimensions overflow")?;
+    if rgba_f16.len() != expected {
+        return Err("RAW RGBA16F buffer length mismatch".into());
+    }
+
+    let mut peak = 0.0f32;
+    for px in rgba_f16.chunks_exact(4) {
+        let a = f16_to_f32(px[3]);
+        let inv_a = if a.is_finite() && a > 1e-5 && a < 1.0 {
+            1.0 / a
+        } else {
+            1.0
+        };
+        for &c in &px[..3] {
+            let v = f16_to_f32(c) * inv_a;
+            if v.is_finite() && v > peak {
+                peak = v;
+            }
+        }
+    }
+
+    let mut data = Vec::with_capacity(expected);
+    if peak > 1.03 {
+        // BT.2408 SDR reference diffuse white = 203 nits; PQ full scale = 10,000 nits.
+        const SCALE: f32 = 203.0 / 10_000.0;
+        for px in rgba_f16.chunks_exact(4) {
+            let a_raw = f16_to_f32(px[3]);
+            let a = if a_raw.is_finite() {
+                a_raw.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let inv_a = if a > 1e-5 && a < 1.0 { 1.0 / a } else { 1.0 };
+            for &c in &px[..3] {
+                let v = f16_to_f32(c);
+                let lin = if v.is_finite() {
+                    (v * inv_a).max(0.0)
+                } else {
+                    0.0
+                };
+                let pq = pq_oetf(lin * SCALE);
+                data.push((pq * 65535.0).round().clamp(0.0, 65535.0) as u16);
+            }
+            data.push((a * 65535.0).round().clamp(0.0, 65535.0) as u16);
+        }
+        let cicp = Cicp {
+            color_primaries: 9,
+            transfer_characteristics: 16,
+            matrix_coefficients: 0,
+            full_range: true,
+        };
+        Ok((
+            PixelBuffer::Rgba16 {
+                width,
+                height,
+                data,
+                source_bit_depth: 16,
+            },
+            Some(cicp),
+            None,
+        ))
+    } else {
+        for px in rgba_f16.chunks_exact(4) {
+            let a_raw = f16_to_f32(px[3]);
+            let a = if a_raw.is_finite() {
+                a_raw.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            let inv_a = if a > 1e-5 && a < 1.0 { 1.0 / a } else { 1.0 };
+            let r_raw = f16_to_f32(px[0]);
+            let g_raw = f16_to_f32(px[1]);
+            let b_raw = f16_to_f32(px[2]);
+            let r = if r_raw.is_finite() { (r_raw * inv_a).max(0.0) } else { 0.0 };
+            let g = if g_raw.is_finite() { (g_raw * inv_a).max(0.0) } else { 0.0 };
+            let b = if b_raw.is_finite() { (b_raw * inv_a).max(0.0) } else { 0.0 };
+
+            // Linear BT.2020 (D65) -> linear Display P3 (D65)
+            let pr = 1.343_578_3 * r - 0.282_179_7 * g - 0.061_398_6 * b;
+            let pg = -0.065_297_5 * r + 1.075_787_9 * g - 0.010_490_5 * b;
+            let pb = 0.002_821_8 * r - 0.019_598_5 * g + 1.016_776_7 * b;
+
+            data.push((srgb_oetf(pr) * 65535.0).round().clamp(0.0, 65535.0) as u16);
+            data.push((srgb_oetf(pg) * 65535.0).round().clamp(0.0, 65535.0) as u16);
+            data.push((srgb_oetf(pb) * 65535.0).round().clamp(0.0, 65535.0) as u16);
+            data.push((a * 65535.0).round().clamp(0.0, 65535.0) as u16);
+        }
+        let cicp = Cicp {
+            color_primaries: 12,
+            transfer_characteristics: 13,
+            matrix_coefficients: 0,
+            full_range: true,
+        };
+        let icc = ColorProfile::new_display_p3()
+            .encode()
+            .ok()
+            .map(Bytes::from);
+        Ok((
+            PixelBuffer::Rgba16 {
+                width,
+                height,
+                data,
+                source_bit_depth: 16,
+            },
+            Some(cicp),
+            icc,
+        ))
+    }
+}
+
+/// Write a 16-bit RGBA PNG atomically, embedding `cICP` (with PNG-required RGB
+/// matrix `0`) and optional `eXIf` chunks.
+pub fn write_rgba16_png(
+    width: u32,
+    height: u32,
+    data: &[u16],
+    meta: &Meta,
+    path: &std::path::Path,
+) -> Result<(), String> {
+    use std::io::{BufWriter, Write};
+
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or("PNG dimensions overflow")?;
+    if data.len() != expected {
+        return Err("PNG RGBA16 buffer length mismatch".into());
+    }
+
+    let temp = tempfile::NamedTempFile::new_in(crate::files::tmpdir())
+        .map_err(|e| e.to_string())?;
+    {
+        let mut writer = BufWriter::new(temp.as_file());
+        let mut encoder = png::Encoder::new(&mut writer, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Sixteen);
+        encoder.set_compression(png::Compression::Fast);
+        encoder.set_filter(png::Filter::Sub);
+        let mut png_writer = encoder.write_header().map_err(|e| e.to_string())?;
+        if let Some(c) = meta.cicp {
+            // PNG 3rd edition requires matrix_coefficients = 0 (RGB identity) for cICP.
+            png_writer
+                .write_chunk(
+                    png::chunk::cICP,
+                    &[
+                        c.color_primaries,
+                        c.transfer_characteristics,
+                        0,
+                        u8::from(c.full_range),
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        if let Some(exif) = &meta.exif {
+            png_writer
+                .write_chunk(png::chunk::eXIf, exif)
+                .map_err(|e| e.to_string())?;
+        }
+        let mut be_bytes = Vec::with_capacity(data.len() * 2);
+        for &sample in data {
+            be_bytes.extend_from_slice(&sample.to_be_bytes());
+        }
+        png_writer
+            .write_image_data(&be_bytes)
+            .map_err(|e| e.to_string())?;
+        png_writer.finish().map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+    }
+    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{f16_to_f32, pq_eotf, pq_oetf};
+
+    #[test]
+    fn f16_to_f32_edge_cases() {
+        assert_eq!(f16_to_f32(0x0000), 0.0);
+        assert_eq!(f16_to_f32(0x3C00), 1.0);
+        assert_eq!(f16_to_f32(0x4000), 2.0);
+        assert_eq!(f16_to_f32(0x4400), 4.0);
+        assert_eq!(f16_to_f32(0xBC00), -1.0);
+        // Smallest positive subnormal: 2^-24
+        assert!((f16_to_f32(0x0001) - 2.0f32.powi(-24)).abs() < 1e-12);
+        assert!(f16_to_f32(0x7C00).is_infinite() && f16_to_f32(0x7C00).is_sign_positive());
+        assert!(f16_to_f32(0xFC00).is_infinite() && f16_to_f32(0xFC00).is_sign_negative());
+        assert!(f16_to_f32(0x7E00).is_nan());
+    }
+
+    #[test]
+    fn pq_oetf_eotf_roundtrip() {
+        const SCALE: f32 = 203.0 / 10_000.0;
+        let pq_white = pq_oetf(1.0 * SCALE);
+        assert!((pq_white - 0.580_689).abs() < 1e-3, "pq_white={pq_white}");
+        assert!((pq_eotf(pq_white) / SCALE - 1.0).abs() < 1e-3);
+
+        let pq_4x = pq_oetf(4.0 * SCALE);
+        assert!(pq_4x > pq_white);
+        assert!((pq_eotf(pq_4x) / SCALE - 4.0).abs() < 1e-2);
+    }
+}

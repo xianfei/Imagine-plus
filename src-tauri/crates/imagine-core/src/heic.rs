@@ -134,6 +134,12 @@ pub fn write_preview(encoded: &[u8], path: &Path) -> Result<(), Box<dyn std::err
             data,
             ..
         } => {
+            if cfg!(any(target_os = "macos", target_os = "windows"))
+                && meta.cicp.is_some_and(|c| c.is_hdr())
+            {
+                color::write_rgba16_png(width, height, &data, &meta, path)?;
+                return Ok(());
+            }
             let (rgba, icc) = color::convert_16bit_to_srgb8(width, height, &data, &meta, true);
             write_rgba_preview(&rgba, icc.as_deref(), path)
         }

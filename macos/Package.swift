@@ -29,6 +29,9 @@ let package = Package(
                 .linkedLibrary("z"),
                 .linkedLibrary("iconv"),
                 .linkedFramework("AppKit"),
+                .linkedFramework("CoreFoundation"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("CoreImage"),
                 .linkedFramework("ImageIO"),
                 .linkedFramework("UniformTypeIdentifiers"),
             ]
