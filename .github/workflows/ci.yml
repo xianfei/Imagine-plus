@@ -1,4 +1,5 @@
 name: CI
+run-name: ${{ inputs.retry_for && format('Recover macOS queue for CI {0}', inputs.retry_for) || github.event.pull_request.title || github.event.head_commit.message || 'CI' }}
 
 on:
   push:
@@ -9,6 +10,10 @@ on:
     paths-ignore: ['**.md', 'LICENSE', '.gitignore']
   workflow_dispatch:
     inputs:
+      retry_for:
+        description: 'Internal macOS queue recovery (leave empty for a build)'
+        type: string
+        required: false
       full_matrix:
         description: 'Build full matrix (including macOS x64)'
         required: false
@@ -16,11 +21,13 @@ on:
         default: true
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # A recovery dispatch must never cancel the build it is about to retry.
+  group: ${{ inputs.retry_for && format('ci-recover-{0}', inputs.retry_for) || format('ci-{0}', github.ref) }}
   cancel-in-progress: true
 
 jobs:
   changes:
+    if: "!inputs.retry_for"
     runs-on: ubuntu-22.04
     outputs:
       run_frontend: ${{ steps.filter.outputs.run_frontend }}
@@ -95,74 +102,75 @@ jobs:
             fi
           fi
 
+          # Identify the actual checkout, including the tested merge commit on PRs.
+          version="$(jq -er '.version | select(test("^[0-9]+[.][0-9]+[.][0-9]+([-+][A-Za-z0-9.+-]+)?$"))' src-tauri/tauri.conf.json)"
+          revision="$(git rev-parse HEAD | cut -c1-8)"
+          echo "Building Imagine+ $version ($revision)"
           matrix="$(jq -nc \
+            --arg version "$version" --arg revision "$revision" \
             --argjson run_macos "$run_macos" \
             --argjson run_non_macos "$run_non_macos" \
             --argjson include_macos_x64 "$include_macos_x64" '
+            def artifact($os; $flavor):
+              "ImaginePlus_\($os)_\($version)_\($flavor)_\($revision)";
             {
               include: (
                 (if $run_non_macos then [
                   {
                     name: "windows-x64",
-                    artifact: "ImaginePlus_Windows_x64",
+                    artifact: artifact("Windows"; "x64"),
                     platform: "windows-latest",
                     arch: "x64",
                     args: "--bundles nsis",
-                    rust_targets: "",
-                    bundle_path: "src-tauri/target/release/bundle/nsis/*.exe\nsrc-tauri/target/release/*.exe"
+                    rust_targets: ""
                   },
                   {
                     name: "windows-arm64",
-                    artifact: "ImaginePlus_Windows_arm64",
+                    artifact: artifact("Windows"; "arm64"),
                     platform: "windows-11-arm",
                     arch: "arm64",
                     args: "--bundles nsis",
-                    rust_targets: "",
-                    bundle_path: "src-tauri/target/release/bundle/nsis/*.exe\nsrc-tauri/target/release/*.exe"
+                    rust_targets: ""
                   },
                   {
                     name: "linux-x64",
-                    artifact: "ImaginePlus_Linux_x64",
+                    artifact: artifact("Linux"; "x64"),
                     platform: "ubuntu-22.04",
                     arch: "x64",
                     args: "--bundles deb",
-                    rust_targets: "",
-                    bundle_path: "src-tauri/target/release/bundle/deb/*.deb"
+                    rust_targets: ""
                   },
                   {
                     name: "linux-arm64",
-                    artifact: "ImaginePlus_Linux_arm64",
+                    artifact: artifact("Linux"; "arm64"),
                     platform: "ubuntu-22.04-arm",
                     arch: "arm64",
                     args: "--bundles deb",
-                    rust_targets: "",
-                    bundle_path: "src-tauri/target/release/bundle/deb/*.deb"
+                    rust_targets: ""
                   }
                 ] else [] end)
                 +
                 (if $run_macos then [
                   {
                     name: "macos-aarch64",
-                    artifact: "ImaginePlus_macOS_arm64-tauri",
-                    swiftui_artifact: "ImaginePlus_macOS_arm64-swiftui",
+                    artifact: artifact("macOS"; "arm64-tauri"),
+                    swiftui_artifact: artifact("macOS"; "arm64-swiftui"),
                     platform: "xcode-27",
                     arch: "arm64",
                     args: "--target aarch64-apple-darwin --bundles dmg",
-                    rust_targets: "aarch64-apple-darwin",
-                    bundle_path: "dist-ci-tauri/*.dmg"
+                    rust_targets: "aarch64-apple-darwin"
                   }
                 ] else [] end)
                 +
                 (if ($run_macos and $include_macos_x64) then [
                   {
                     name: "macos-x64",
-                    artifact: "ImaginePlus_macOS_x64-tauri",
-                    swiftui_artifact: "ImaginePlus_macOS_x64-swiftui",
+                    artifact: artifact("macOS"; "x64-tauri"),
+                    swiftui_artifact: artifact("macOS"; "x64-swiftui"),
                     platform: "xcode-27",
                     arch: "x64",
                     args: "--target x86_64-apple-darwin --bundles dmg",
-                    rust_targets: "x86_64-apple-darwin",
-                    bundle_path: "dist-ci-tauri/*.dmg"
+                    rust_targets: "x86_64-apple-darwin"
                   }
                 ] else [] end)
               )
@@ -251,9 +259,12 @@ jobs:
   # Installable CI bundles (disabled Fat LTO for fast feedback; release.yml
   # keeps lto = true and builds all installer formats + macOS x64).
   bundle:
+    name: bundle (${{ matrix.name }})
     needs: changes
     if: needs.changes.outputs.has_bundles == 'true'
     env:
+      ARTIFACT: ${{ matrix.artifact }}
+      SWIFTUI_ARTIFACT: ${{ matrix.swiftui_artifact }}
       CARGO_PROFILE_RELEASE_LTO: 'false'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
     strategy:
@@ -309,15 +320,11 @@ jobs:
       - name: Build Tauri bundles
         run: npm run build -- ${{ matrix.args }}
 
-      - name: Verify and stage macOS Tauri DMG
-        if: runner.os == 'macOS'
-        run: |
-          set -euo pipefail
-          bash .github/scripts/verify-macos-sdk.sh "src-tauri/target/${{ matrix.rust_targets }}/release/imagine-plus"
-          version=$(jq -er .version src-tauri/tauri.conf.json)
-          mkdir -p dist-ci-tauri
-          mv "src-tauri/target/${{ matrix.rust_targets }}/release/bundle/dmg/"*.dmg \
-            "dist-ci-tauri/ImaginePlus_macOS_${version}_${{ matrix.arch }}-tauri.dmg"
+      - name: Stage versioned Tauri packages
+        shell: bash
+        env:
+          RUST_TARGET: ${{ matrix.rust_targets }}
+        run: bash .github/scripts/stage-ci-bundles.sh
 
       - name: Build and verify macOS SwiftUI DMG
         if: runner.os == 'macOS'
@@ -327,7 +334,7 @@ jobs:
         run: |
           set -euo pipefail
           version=$(jq -er .version src-tauri/tauri.conf.json)
-          dmg="dist-ci-swiftui/ImaginePlus_macOS_${version}_${ARCH}-swiftui.dmg"
+          dmg="dist-ci-swiftui/${SWIFTUI_ARTIFACT}.dmg"
           APP_BUNDLE_NAME="ImaginePlus.app" \
           APP_VERSION="$version" \
           RUST_TARGET="$RUST_TARGET" \
@@ -341,12 +348,37 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact }}
-          path: ${{ matrix.bundle_path }}
+          path: dist-ci-tauri/*
           if-no-files-found: error
+          overwrite: true
 
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           name: ${{ matrix.swiftui_artifact }}
-          path: dist-ci-swiftui/*.dmg
+          path: dist-ci-swiftui/${{ matrix.swiftui_artifact }}.dmg
           if-no-files-found: error
+          overwrite: true
+
+  queue-recovery:
+    needs: [changes, frontend, rust, bundle]
+    if: >-
+      always() && github.ref_type == 'branch' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      (inputs.retry_for || (github.run_attempt < 3 &&
+        (needs.bundle.result == 'cancelled' || needs.bundle.result == 'failure')))
+    runs-on: ubuntu-22.04
+    timeout-minutes: 4
+    permissions:
+      actions: write
+      checks: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Recover unassigned macOS runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RETRY_FOR: ${{ inputs.retry_for }}
+        run: bash .github/scripts/retry-macos-queue.sh
