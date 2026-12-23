@@ -7,7 +7,8 @@ import Modal from '../components/Modal'
 import Icon from '../components/Icon'
 import SizeReduce from '../components/SizeReduce'
 import RadioGroup from '../components/RadioGroup'
-import AnimationBadge, { previewUrl } from '../components/AnimationBadge'
+import AnimationBadge from '../components/AnimationBadge'
+import usePreview from '../components/usePreview'
 import TargetTypeSelect from '../components/TargetTypeSelect'
 import actions from '../store/actionCreaters'
 import { getActiveTask } from '../store/selectors'
@@ -47,6 +48,30 @@ interface IAloneState {
   imageStage: ImageStage,
 }
 
+function Comparison({ task, stage }: { task?: ITaskItem, stage: ImageStage }) {
+  const before = usePreview(
+    stage === ImageStage.afterOptimized ? undefined : task?.image,
+    task?.options,
+    task?.previewPaused,
+    false,
+  )
+  const after = usePreview(
+    stage === ImageStage.beforeOptimized ? undefined : task?.optimized,
+    task?.options,
+    task?.previewPaused,
+    false,
+  )
+  return (
+    <ImageViewer
+      key={task?.id}
+      src={stage === ImageStage.afterOptimized ? after : before}
+      beforeSrc={before}
+      afterSrc={after}
+      compareMode={stage === ImageStage.compare}
+    />
+  )
+}
+
 class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState> {
   constructor(props: IAloneProps & IAloneDispatchProps) {
     super(props)
@@ -83,16 +108,6 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
 
     if (!task) return
 
-    // heic sources become previewable once the backend has decoded the
-    // PNG intermediate (image.url is swapped by the reducer); until then
-    // ignore the switch instead of showing a broken image
-    if (
-      (task.image.ext === SupportedExt.heic && task.image.url.endsWith('.heic'))
-      || (task.image.ext === SupportedExt.pdf && task.image.url.endsWith('.pdf'))
-      || (task.image.ext === SupportedExt.raw && !task.image.url.endsWith('.1.png'))
-    ) {
-      return
-    }
     this.setState({
       imageStage: value,
     })
@@ -171,12 +186,7 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
 
     return (
       <Modal className="alone-modal" visible={!!task} onClose={onClose}>
-        <ImageViewer
-          src={previewUrl(image, task?.previewPaused)}
-          beforeSrc={previewUrl(task?.image, task?.previewPaused)}
-          afterSrc={previewUrl(task?.optimized, task?.previewPaused)}
-          compareMode={imageStage === ImageStage.compare}
-        />
+        <Comparison task={task} stage={imageStage} />
         {
           task && <AnimationBadge task={task} playable={!!image?.posterUrl} />
         }

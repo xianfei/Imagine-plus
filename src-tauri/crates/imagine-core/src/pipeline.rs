@@ -1,6 +1,7 @@
+use crate::cache::Cache;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use image::RgbaImage;
 use md5::{Digest, Md5};
@@ -14,13 +15,115 @@ use crate::metadata::{self, Cicp, Meta};
 use crate::native_decode;
 use crate::types::{ImageFile, OptimizeOptions, ResizeOptions};
 
-/// Full port of modules/backend/optimize.ts + modules/optimizers/index.ts:
-/// mozjpeg (quality/progressive), quantized PNG (colors), libwebp, ravif
-/// AVIF, HEIC/AVIF input via macOS ImageIO, EXIF/ICC preservation, SIMD
-/// Lanczos3 resize with the three resize modes.
-pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<ImageFile, String> {
+struct Frame {
+    pixels: PixelBuffer,
+    meta: Meta,
+}
+
+impl Frame {
+    fn cost(&self) -> usize {
+        let pixels = match &self.pixels {
+            PixelBuffer::Rgba8(img) => img.as_raw().len(),
+            PixelBuffer::Rgba16 { data, .. } => data.len() * 2,
+        };
+        pixels
+            + self.meta.icc.as_ref().map_or(0, |b| b.len())
+            + self.meta.exif.as_ref().map_or(0, |b| b.len())
+    }
+}
+
+// Raw decoded and transformed frames compete for one byte budget. A quality,
+// palette or progressive change can go directly to the encoder.
+static FRAMES: Cache<Frame> = Cache::new(12);
+
+pub(crate) fn clear_frames() {
+    FRAMES.clear();
+}
+
+fn preparation_id(
+    image: &ImageFile,
+    output: &str,
+    options: &OptimizeOptions,
+) -> Result<String, String> {
+    let key = serde_json::to_vec(&(
+        &image.id,
+        &image.ext,
+        image.page_index,
+        output,
+        options.keep_metadata.unwrap_or(true),
+        options.keep_10bit.unwrap_or(true),
+        options.resize.as_ref().filter(|r| r.enabled),
+        options.pdf_dpi.unwrap_or(150),
+        options.pdf_white_bg.unwrap_or(true),
+    ))
+    .map_err(|e| e.to_string())?;
+    Ok(hex::encode(Md5::digest(key)))
+}
+
+fn source_key(image: &ImageFile, options: &OptimizeOptions) -> Result<String, String> {
+    if image.ext != "pdf" {
+        return Ok(format!("source:{}:{}", image.ext, image.id));
+    }
+    let raster = serde_json::to_vec(&(
+        &image.id,
+        image.page_index,
+        options.pdf_dpi.unwrap_or(150),
+        options.pdf_white_bg.unwrap_or(true),
+        options.resize.as_ref().filter(|r| r.enabled),
+    ))
+    .map_err(|e| e.to_string())?;
+    Ok(format!("page:{}", hex::encode(Md5::digest(raster))))
+}
+
+fn decode_frame(
+    image: &ImageFile,
+    options: &OptimizeOptions,
+    path: &Path,
+    bytes: Option<&[u8]>,
+) -> Result<(Frame, usize), String> {
+    let inter = get_file_path(&image.id, "1.png");
+    let data = || bytes.ok_or_else(|| "missing source bytes".to_string());
+    let (pixels, meta) = match image.ext.as_str() {
+        "pdf" => {
+            let rgba = crate::pdf::render_page_cached(
+                image.source_id.as_deref().unwrap_or(&image.id),
+                path,
+                image.page_index.unwrap_or(0),
+                options.pdf_dpi.unwrap_or(150),
+                options.pdf_white_bg.unwrap_or(true),
+                options.resize.as_ref(),
+                None,
+            )?;
+            (PixelBuffer::Rgba8(rgba), Meta::default())
+        }
+        "raw" => decode_raw(image, &inter)?,
+        "heic" => decode_heic(data()?, path, &inter)?,
+        "avif" => decode_avif_still(data()?)?,
+        ext => decode_image_bytes(data()?, ext)?,
+    };
+    let frame = Frame { pixels, meta };
+    let cost = frame.cost();
+    Ok((frame, cost))
+}
+
+/// The core API still supplies full previews for callers that require them.
+pub fn optimize(image: &ImageFile, options: &OptimizeOptions) -> Result<ImageFile, String> {
+    optimize_impl(image, options, true)
+}
+
+/// The desktop clients request previews only for visible cards and comparisons.
+pub fn optimize_grid(image: &ImageFile, options: &OptimizeOptions) -> Result<ImageFile, String> {
+    optimize_impl(image, options, false)
+}
+
+fn optimize_impl(
+    image_file: &ImageFile,
+    options: &OptimizeOptions,
+    previews: bool,
+) -> Result<ImageFile, String> {
     let source_id = image_file.source_id.as_deref().unwrap_or(&image_file.id);
     let source_path = get_file_path(source_id, &image_file.ext);
+    let source_key = source_key(image_file, options)?;
 
     let options_json = serde_json::to_string(options).map_err(|e| e.to_string())?;
     let optimized_id = hex::encode(Md5::digest(format!("{}{}", image_file.id, options_json)));
@@ -45,9 +148,15 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         dest_path.display()
     );
 
-    let output_preview = (export_ext == "heic").then(|| get_file_path(&optimized_id, "preview.png"));
-    let pdf_source_preview = (image_file.ext == "pdf")
-        .then(|| tmpdir().join(format!("{optimized_id}.source.png")));
+    let output_preview =
+        (previews && export_ext == "heic").then(|| get_file_path(&optimized_id, "preview.png"));
+    let stage_id = preparation_id(image_file, &export_ext, options)?;
+    let pdf_source_preview = (previews && image_file.ext == "pdf").then(|| {
+        tmpdir().join(format!(
+            "{}.source.png",
+            hex::encode(Md5::digest(&source_key))
+        ))
+    });
     let mut dest = ImageFile {
         id: optimized_id,
         url: dest_path.to_string_lossy().into_owned(),
@@ -55,7 +164,9 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         ext: export_ext.clone(),
         original_name: image_file.original_name.clone(),
         source_preview_url: None,
-        preview_url: output_preview.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        preview_url: output_preview
+            .as_ref()
+            .map(|p| p.to_string_lossy().into_owned()),
         poster_url: None,
         page_index: image_file.page_index,
         page_count: image_file.page_count,
@@ -65,12 +176,19 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
 
     // webviews cannot render HEIC or RAW: the decoded PNG intermediate doubles
     // as the source preview (same contract as the Electron backend)
-    let heic_preview: Option<PathBuf> = matches!(image_file.ext.as_str(), "heic" | "raw")
-        .then(|| tmpdir().join(format!("{}.1.png", image_file.id)));
+    let heic_preview: Option<PathBuf> = (previews
+        && matches!(image_file.ext.as_str(), "heic" | "raw"))
+    .then(|| tmpdir().join(format!("{}.1.png", image_file.id)));
 
-    // content-addressed cache hit: same input + options already encoded
-    if let Ok(meta) = fs::metadata(&dest_path) {
+    let source_preview = pdf_source_preview.as_ref().or(heic_preview.as_ref());
+    dest.source_preview_url = source_preview.map(|p| p.to_string_lossy().into_owned());
+    if let Some(meta) = fs::metadata(&dest_path)
+        .ok()
+        .filter(|_| source_preview.is_none_or(|p| p.is_file()))
+    {
         if let Some(path) = output_preview.as_ref().filter(|p| !p.is_file()) {
+            let _permit =
+                crate::resources::optimize(image_file, &export_ext, options, &source_path);
             let encoded = fs::read(&dest_path).map_err(|e| e.to_string())?;
             crate::heic::write_preview(&encoded, path).map_err(|e| e.to_string())?;
         }
@@ -79,205 +197,59 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
         if poster.is_file() {
             dest.poster_url = Some(poster.to_string_lossy().into_owned());
         }
-        if let Some(inter) = &heic_preview {
-            if inter.exists() {
-                dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
-            }
-        }
-        if let Some(preview) = pdf_source_preview.as_ref().filter(|p| p.is_file()) {
-            dest.source_preview_url = Some(preview.to_string_lossy().into_owned());
-        }
         return Ok(dest);
     }
-
-    // RAW files are decoded on demand on macOS directly from their original path
-    // without loading or copying the full source into tmpdir first.
-    if image_file.ext == "raw" {
-        #[cfg(target_os = "macos")]
-        {
-            let raw_path = PathBuf::from(
-                image_file
-                    .source_path
-                    .as_deref()
-                    .unwrap_or(&image_file.original_name),
-            );
-            let inter = heic_preview.as_ref().unwrap();
-            let mut decoded_from_raw = false;
-            let (buf, mut meta) = if !inter.exists() {
-                match native_decode::decode_raw(&raw_path) {
-                    Ok((buf, meta)) => {
-                        if let PixelBuffer::Rgba16 {
-                            width,
-                            height,
-                            data,
-                            ..
-                        } = &buf
-                        {
-                            color::write_rgba16_png(*width, *height, data, &meta, inter)?;
-                        }
-                        decoded_from_raw = true;
-                        (buf, meta)
-                    }
-                    Err(err) => {
-                        log::warn!(
-                            "Core Image RAW decode failed for {}, falling back to sips: {err}",
-                            raw_path.display()
-                        );
-                        native_decode::decode_to_png(&raw_path, inter)?;
-                        let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
-                        decode_image_bytes(&png_bytes, "png")?
-                    }
-                }
-            } else {
-                let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
-                decode_image_bytes(&png_bytes, "png")?
-            };
-            dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
-            let keep_metadata = options.keep_metadata.unwrap_or(true);
-            if !keep_metadata {
-                meta.icc = None;
-                meta.exif = None;
-            }
-            let buf = if export_ext == "heic" && !decoded_from_raw {
-                let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
-                apply_exif_orientation(buf, &png_bytes)
-            } else {
-                buf
-            };
-            let encoded = encode_buffer(buf, &export_ext, options, &meta)?;
-            if let Some(path) = &output_preview {
-                crate::heic::write_preview(&encoded, path).map_err(|e| e.to_string())?;
-            }
-            let mut temp = tempfile::NamedTempFile::new_in(tmpdir()).map_err(|e| e.to_string())?;
-            temp.write_all(&encoded).map_err(|e| e.to_string())?;
-            temp.persist(&dest_path).map_err(|e| e.to_string())?;
-            dest.size = encoded.len() as u64;
-            return Ok(dest);
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            return Err("RAW decoding is only supported on macOS".into());
-        }
-    }
-
-    // Probe the original container before any platform still-image decoder
-    // can flatten an AVIF sequence to a single PNG.
-    let source_bytes = fs::read(&source_path).map_err(|e| e.to_string())?;
-    let animation = crate::animation::Animation::open(&source_bytes, &image_file.ext)
-        .map_err(|e| e.to_string())?;
-    let keep_metadata = options.keep_metadata.unwrap_or(true);
-    let encoded = if image_file.ext == "pdf" {
-        let rgba = crate::pdf::render_page_cached(
-            source_id,
-            &source_bytes,
-            image_file.page_index.unwrap_or(0),
-            options.pdf_dpi.unwrap_or(150),
-            options.pdf_white_bg.unwrap_or(true),
-            options.resize.as_ref(),
-        )?;
-        if let Some(preview_path) = &pdf_source_preview {
-            color::write_rgba8_png_fast(&rgba, preview_path)?;
-            dest.source_preview_url = Some(preview_path.to_string_lossy().into_owned());
-        }
-        let mut opts_no_resize = options.clone();
-        opts_no_resize.resize = None;
-        encode_still(rgba, &export_ext, &opts_no_resize, &Meta::default())?
-    } else if let Some(mut animation) = animation {
-        let meta = if !keep_metadata {
-            Meta::default()
-        } else if image_file.ext == "avif" {
-            std::mem::take(&mut animation.metadata)
-        } else {
-            metadata::extract(&source_bytes)
-        };
-        crate::animation::encode(animation, &source_bytes, &image_file.ext, &export_ext, options, &meta)
-            .map_err(|e| e.to_string())?
-    } else if image_file.ext == "avif" {
-        let (buf, raw_meta) = decode_avif_still(&source_bytes)?;
-        let meta = if keep_metadata {
-            raw_meta
-        } else {
-            Meta {
-                cicp: raw_meta.cicp,
-                ..Default::default()
-            }
-        };
-        encode_buffer(buf, &export_ext, options, &meta)?
-    } else if image_file.ext == "heic" {
-        let (buf, raw_meta) = match crate::heic::decode_still(&source_bytes) {
-            Ok(decoded) => decoded,
-            Err(heifer_err) => {
-                #[cfg(target_os = "macos")]
-                {
-                    let inter = heic_preview.as_ref().unwrap();
-                    if !inter.exists() {
-                        native_decode::decode_to_png(&source_path, inter)
-                            .map_err(|sips_err| format!("{heifer_err}; sips fallback: {sips_err}"))?;
-                    }
-                    let png_bytes = fs::read(inter).map_err(|e| e.to_string())?;
-                    decode_image_bytes(&png_bytes, "png")?
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    return Err(heifer_err);
-                }
-            }
-        };
-        if let Some(inter) = &heic_preview {
-            if !inter.exists() {
-                match &buf {
-                    PixelBuffer::Rgba8(rgba) => {
-                        crate::heic::write_rgba_preview(rgba, raw_meta.icc.as_deref(), inter)
-                            .map_err(|e| e.to_string())?;
-                    }
-                    PixelBuffer::Rgba16 {
-                        width,
-                        height,
-                        data,
-                        ..
-                    } => {
-                        if cfg!(any(target_os = "macos", target_os = "windows"))
-                            && raw_meta.cicp.is_some_and(|c| c.is_hdr())
-                        {
-                            color::write_rgba16_png(*width, *height, data, &raw_meta, inter)?;
-                        } else {
-                            let (preview_rgba, preview_icc) = color::convert_16bit_to_srgb8(
-                                *width, *height, data, &raw_meta, true,
-                            );
-                            crate::heic::write_rgba_preview(
-                                &preview_rgba,
-                                preview_icc.as_deref(),
-                                inter,
-                            )
-                            .map_err(|e| e.to_string())?;
-                        }
-                    }
-                }
-            }
-            dest.source_preview_url = Some(inter.to_string_lossy().into_owned());
-        }
-        let meta = if keep_metadata {
-            raw_meta
-        } else {
-            Meta {
-                cicp: raw_meta.cicp,
-                ..Default::default()
-            }
-        };
-        encode_buffer(buf, &export_ext, options, &meta)?
+    let _permit = crate::resources::optimize(image_file, &export_ext, options, &source_path);
+    let prepared_key = format!("prepared:{stage_id}");
+    let budget = crate::resources::cache_budget();
+    let encoded = if let Some(frame) = FRAMES
+        .get(&prepared_key)
+        .filter(|_| source_preview.is_none_or(|p| p.is_file()))
+    {
+        encode_prepared(&frame.pixels, &export_ext, options, &frame.meta)?
     } else {
-        let (buf, mut meta) = decode_image_bytes(&source_bytes, &image_file.ext)?;
-        if !keep_metadata {
-            meta.icc = None;
-            meta.exif = None;
-        }
-        let buf = if export_ext == "heic" {
-            // HEIF stores upright pixels. Apply the source orientation even when stripping EXIF.
-            apply_exif_orientation(buf, &source_bytes)
+        let cached = FRAMES.get(&source_key);
+        // Never open a PDF per page. Its document cache owns the original bytes.
+        let bytes = if cached.is_none() && !matches!(image_file.ext.as_str(), "pdf" | "raw") {
+            Some(fs::read(&source_path).map_err(|e| e.to_string())?)
         } else {
-            buf
+            None
         };
-        encode_buffer(buf, &export_ext, options, &meta)?
+        let animation = match bytes.as_deref() {
+            Some(data) => crate::animation::Animation::open(data, &image_file.ext)
+                .map_err(|e| e.to_string())?,
+            None => None,
+        };
+        if let Some(mut animation) = animation {
+            let bytes = bytes.as_deref().expect("animation borrows source bytes");
+            let meta = if !options.keep_metadata.unwrap_or(true) {
+                Meta::default()
+            } else if image_file.ext == "avif" {
+                std::mem::take(&mut animation.metadata)
+            } else {
+                metadata::extract(bytes)
+            };
+            crate::animation::encode(
+                animation,
+                bytes,
+                &image_file.ext,
+                &export_ext,
+                options,
+                &meta,
+            )
+            .map_err(|e| e.to_string())?
+        } else {
+            let frame = match cached {
+                Some(frame) => frame,
+                None => FRAMES.load(&source_key, budget, || {
+                    decode_frame(image_file, options, &source_path, bytes.as_deref())
+                })?,
+            };
+            if let Some(path) = source_preview.filter(|p| !p.is_file()) {
+                write_source_preview(&frame, path, image_file.ext == "raw")?;
+            }
+            encode_frame(&frame, &prepared_key, &image_file.ext, &export_ext, options)?
+        }
     };
 
     dest.poster_url =
@@ -291,6 +263,194 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
     dest.size = encoded.len() as u64;
 
     Ok(dest)
+}
+
+/// Build a display copy from the actual source or encoded result. Never trust
+/// renderer-provided URLs as file paths (they may already be asset URLs).
+pub fn preview(
+    image: &ImageFile,
+    options: &OptimizeOptions,
+    thumbnail: bool,
+) -> Result<String, String> {
+    let valid_id =
+        |id: &str| !id.is_empty() && id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'p');
+    if !valid_id(&image.id)
+        || !crate::types::SUPPORTED_EXTS.contains(&image.ext.as_str())
+        || !image.source_id.as_deref().is_none_or(valid_id)
+    {
+        return Err("invalid preview identifier".into());
+    }
+    let key = source_key(image, options)?;
+    let tag = hex::encode(Md5::digest(&key));
+    let dest = get_file_path(&tag, if thumbnail { "640.png" } else { "full.png" });
+    let url = dest.to_string_lossy().into_owned();
+    if dest.is_file() {
+        return Ok(url);
+    }
+    let id = if image.ext == "pdf" {
+        image.source_id.as_ref().unwrap_or(&image.id)
+    } else {
+        &image.id
+    };
+    let path = get_file_path(id, &image.ext);
+    let _permit = crate::resources::optimize(
+        image,
+        if thumbnail { "thumbnail" } else { "viewer" },
+        options,
+        &path,
+    );
+    if dest.is_file() {
+        return Ok(url);
+    }
+    if thumbnail && image.ext == "pdf" {
+        // Rasterize directly at card size without allocating a full page or
+        // placing the reduced result in the source pixel cache.
+        let img = crate::pdf::render_page_cached(
+            id,
+            &path,
+            image.page_index.unwrap_or(0),
+            options.pdf_dpi.unwrap_or(150),
+            options.pdf_white_bg.unwrap_or(true),
+            options.resize.as_ref(),
+            Some(640),
+        )?;
+        crate::heic::write_rgba_preview(&img, None, &dest).map_err(|e| e.to_string())?;
+        return Ok(url);
+    }
+    // Result IDs are 32 hex digits. Retaining every quality variant would
+    // quickly evict the expensive source. Its thumbnail is already on disk.
+    let decode = || {
+        let bytes = if matches!(image.ext.as_str(), "pdf" | "raw") {
+            None
+        } else {
+            let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+            // Never put a flattened animation into the still-image cache.
+            if crate::animation::Animation::open(&bytes, &image.ext)
+                .map_err(|e| e.to_string())?
+                .is_some()
+            {
+                return Err("use native animation playback".into());
+            }
+            Some(bytes)
+        };
+        decode_frame(image, options, &path, bytes.as_deref())
+    };
+    let frame = if image.id.len() == 32 && thumbnail {
+        std::sync::Arc::new(decode()?.0)
+    } else {
+        FRAMES.load(&key, crate::resources::cache_budget(), decode)?
+    };
+    let small = if thumbnail {
+        color::resize_borrowed(
+            &frame.pixels,
+            &ResizeOptions {
+                enabled: true,
+                mode: "LONG_EDGE".into(),
+                value: 640,
+            },
+        )?
+    } else {
+        None
+    };
+    let mut oriented = small;
+    if thumbnail && !matches!(image.ext.as_str(), "raw" | "heic" | "avif") {
+        if let Some(o) = frame
+            .meta
+            .exif
+            .as_deref()
+            .and_then(image::metadata::Orientation::from_exif_chunk)
+            .filter(|o| *o != image::metadata::Orientation::NoTransforms)
+        {
+            oriented = Some(apply_exif_orientation(
+                oriented.unwrap_or_else(|| frame.pixels.clone()),
+                o,
+            ));
+        }
+    }
+    if let Some(pixels) = oriented {
+        write_source_preview(
+            &Frame {
+                pixels,
+                meta: frame.meta.clone(),
+            },
+            &dest,
+            image.ext == "raw",
+        )?;
+    } else {
+        write_source_preview(&frame, &dest, image.ext == "raw")?;
+    }
+    Ok(url)
+}
+
+fn decode_raw(image: &ImageFile, inter: &Path) -> Result<(PixelBuffer, Meta), String> {
+    #[cfg(target_os = "macos")]
+    {
+        if !inter.is_file() {
+            let path = Path::new(image.source_path.as_deref().unwrap_or(&image.original_name));
+            // RAW files stay at their original path. A deferred preview or a
+            // cache miss must not label different content with the old ID.
+            let digest = crate::files::md5_file(path).map_err(|e| e.to_string())?;
+            if !image.id.ends_with(&digest) {
+                return Err("RAW file changed since import. Re-import the current file.".into());
+            }
+            match native_decode::decode_raw(path) {
+                Ok(decoded) => return Ok(decoded),
+                Err(err) => {
+                    log::warn!("Core Image RAW decode failed for {}: {err}", path.display());
+                    native_decode::decode_to_png(path, inter)?;
+                }
+            }
+        }
+        decode_image_bytes(&fs::read(inter).map_err(|e| e.to_string())?, "png")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (image, inter);
+        Err("RAW decoding is only supported on macOS".into())
+    }
+}
+
+fn decode_heic(bytes: &[u8], path: &Path, inter: &Path) -> Result<(PixelBuffer, Meta), String> {
+    crate::heic::decode_still(bytes).or_else(|err| {
+        #[cfg(target_os = "macos")]
+        {
+            if !inter.is_file() {
+                native_decode::decode_to_png(path, inter)
+                    .map_err(|e| format!("{err}; sips fallback: {e}"))?;
+            }
+            decode_image_bytes(&fs::read(inter).map_err(|e| e.to_string())?, "png")
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (path, inter);
+            Err(err)
+        }
+    })
+}
+
+fn write_source_preview(frame: &Frame, path: &Path, raw: bool) -> Result<(), String> {
+    let meta = &frame.meta;
+    match &frame.pixels {
+        PixelBuffer::Rgba8(img) => crate::heic::write_rgba_preview(img, meta.icc.as_deref(), path)
+            .map_err(|e| e.to_string()),
+        PixelBuffer::Rgba16 {
+            width,
+            height,
+            data,
+            ..
+        } => {
+            if raw
+                || (cfg!(any(target_os = "macos", target_os = "windows"))
+                    && meta.cicp.is_some_and(|c| c.is_hdr()))
+            {
+                color::write_rgba16_png(*width, *height, data, meta, path)
+            } else {
+                let (img, icc) = color::convert_16bit_to_srgb8(*width, *height, data, meta, true);
+                crate::heic::write_rgba_preview(&img, icc.as_deref(), path)
+                    .map_err(|e| e.to_string())
+            }
+        }
+    }
 }
 
 /// Read PNG `cICP` chunk via the `png` crate header (not exposed by `img-parts`).
@@ -309,6 +469,10 @@ fn read_png_cicp(bytes: &[u8]) -> Option<Cicp> {
 
 fn decode_image_bytes(bytes: &[u8], ext: &str) -> Result<(PixelBuffer, Meta), String> {
     let mut meta = metadata::extract(bytes);
+    // img-parts may return slices backed by the entire compressed file.
+    // Detach just the metadata before retaining a decoded frame.
+    meta.exif = meta.exif.as_deref().map(img_parts::Bytes::copy_from_slice);
+    meta.icc = meta.icc.as_deref().map(img_parts::Bytes::copy_from_slice);
     if ext == "png" {
         meta.cicp = read_png_cicp(bytes);
     }
@@ -334,15 +498,10 @@ fn decode_image_bytes(bytes: &[u8], ext: &str) -> Result<(PixelBuffer, Meta), St
     Ok((buf, meta))
 }
 
-fn apply_exif_orientation(buf: PixelBuffer, source_bytes: &[u8]) -> PixelBuffer {
-    let meta = metadata::extract(source_bytes);
-    let Some(orientation) = meta
-        .exif
-        .as_deref()
-        .and_then(image::metadata::Orientation::from_exif_chunk)
-    else {
-        return buf;
-    };
+fn apply_exif_orientation(
+    buf: PixelBuffer,
+    orientation: image::metadata::Orientation,
+) -> PixelBuffer {
     match buf {
         PixelBuffer::Rgba8(img) => {
             let mut dyn_img = image::DynamicImage::ImageRgba8(img);
@@ -379,70 +538,112 @@ fn apply_exif_orientation(buf: PixelBuffer, source_bytes: &[u8]) -> PixelBuffer 
     }
 }
 
-pub(crate) fn encode_buffer(
-    mut buf: PixelBuffer,
-    export_ext: &str,
+fn encode_frame(
+    frame: &Frame,
+    key: &str,
+    input: &str,
+    output: &str,
+    options: &OptimizeOptions,
+) -> Result<Vec<u8>, String> {
+    let mut meta = frame.meta.clone();
+    // Read orientation before stripping EXIF. HEIC and AVIF decoders already
+    // return upright pixels. PDF rasterization incorporates resize directly.
+    let mut transformed = None;
+    if output == "heic" && !matches!(input, "heic" | "avif") {
+        if let Some(orientation) = meta
+            .exif
+            .as_deref()
+            .and_then(image::metadata::Orientation::from_exif_chunk)
+            .filter(|o| *o != image::metadata::Orientation::NoTransforms)
+        {
+            transformed = Some(apply_exif_orientation(frame.pixels.clone(), orientation));
+        }
+    }
+    if !options.keep_metadata.unwrap_or(true) {
+        meta.icc = None;
+        meta.exif = None;
+    }
+    if let Some(resize) = options
+        .resize
+        .as_ref()
+        .filter(|r| r.enabled && input != "pdf")
+    {
+        if let Some(resized) =
+            color::resize_borrowed(transformed.as_ref().unwrap_or(&frame.pixels), resize)?
+        {
+            transformed = Some(resized);
+        }
+    }
+    if let PixelBuffer::Rgba16 {
+        width,
+        height,
+        data,
+        ..
+    } = transformed.as_ref().unwrap_or(&frame.pixels)
+    {
+        if !options.keep_10bit.unwrap_or(true) || !matches!(output, "avif" | "heic") {
+            let (rgba, icc) = color::convert_16bit_to_srgb8(
+                *width,
+                *height,
+                data,
+                &meta,
+                matches!(output, "jpg" | "webp" | "png" | "heic"),
+            );
+            meta.icc = icc;
+            meta.cicp = None;
+            transformed = Some(PixelBuffer::Rgba8(rgba));
+        }
+    }
+    if output == "avif"
+        && meta.icc.is_some()
+        && !transformed
+            .as_ref()
+            .unwrap_or(&frame.pixels)
+            .is_high_bit_depth()
+    {
+        let buf = transformed.get_or_insert_with(|| frame.pixels.clone());
+        if let (PixelBuffer::Rgba8(img), Some(icc)) = (buf, meta.icc.take()) {
+            color::convert_rgba8_to_srgb(img, &icc);
+        }
+    }
+    if let Some(pixels) = transformed {
+        let prepared = FRAMES.load(key, crate::resources::cache_budget(), || {
+            let frame = Frame { pixels, meta };
+            let cost = frame.cost();
+            Ok((frame, cost))
+        })?;
+        encode_prepared(&prepared.pixels, output, options, &prepared.meta)
+    } else {
+        encode_prepared(&frame.pixels, output, options, &meta)
+    }
+}
+
+fn encode_prepared(
+    buf: &PixelBuffer,
+    output: &str,
     options: &OptimizeOptions,
     meta: &Meta,
 ) -> Result<Vec<u8>, String> {
-    if let Some(resize) = &options.resize {
-        if resize.enabled {
-            buf = color::resize_buffer(buf, resize)?;
-        }
-    }
-
-    let want_10bit = options.keep_10bit.unwrap_or(true) && buf.is_high_bit_depth();
-    match (buf, export_ext) {
-        (
-            PixelBuffer::Rgba16 {
-                width,
-                height,
+    match buf {
+        PixelBuffer::Rgba8(img) => encode_rgba(img, output, options, meta),
+        PixelBuffer::Rgba16 {
+            width,
+            height,
+            data,
+            ..
+        } => match output {
+            "avif" => {
+                encode_avif_still_10bit(*width, *height, data, options.quality.unwrap_or(50), meta)
+            }
+            "heic" => crate::heic::encode_10bit(
+                *width,
+                *height,
                 data,
-                ..
-            },
-            "avif",
-        ) if want_10bit => {
-            let quality = options.quality.unwrap_or(50);
-            encode_avif_still_10bit(width, height, &data, quality, meta)
-        }
-        (
-            PixelBuffer::Rgba16 {
-                width,
-                height,
-                data,
-                ..
-            },
-            "heic",
-        ) if want_10bit => {
-            let quality = options.quality.unwrap_or(80);
-            crate::heic::encode_10bit(width, height, &data, quality, meta)
-        }
-        (
-            PixelBuffer::Rgba16 {
-                width,
-                height,
-                data,
-                ..
-            },
-            other,
-        ) => {
-            let target_supports_icc = matches!(other, "jpg" | "webp" | "png" | "heic");
-            let (rgba, preserved_icc) =
-                color::convert_16bit_to_srgb8(width, height, &data, meta, target_supports_icc);
-            let sdr_meta = Meta {
-                icc: preserved_icc,
-                exif: meta.exif.clone(),
-                cicp: None,
-            };
-            let mut opts_no_resize = options.clone();
-            opts_no_resize.resize = None;
-            encode_still(rgba, other, &opts_no_resize, &sdr_meta)
-        }
-        (PixelBuffer::Rgba8(rgba), other) => {
-            let mut opts_no_resize = options.clone();
-            opts_no_resize.resize = None;
-            encode_still(rgba, other, &opts_no_resize, meta)
-        }
+                options.quality.unwrap_or(80),
+                meta,
+            ),
+            _ => Err("unexpected high-bit-depth output".into()),
+        },
     }
 }
 
@@ -458,35 +659,44 @@ pub(crate) fn encode_still(
         }
     }
 
+    if export_ext == "avif" {
+        if let Some(icc) = &meta.icc {
+            color::convert_rgba8_to_srgb(&mut rgba, icc);
+        }
+    }
+    encode_rgba(&rgba, export_ext, options, meta)
+}
+
+fn encode_rgba(
+    rgba: &RgbaImage,
+    export_ext: &str,
+    options: &OptimizeOptions,
+    meta: &Meta,
+) -> Result<Vec<u8>, String> {
     let progressive = options.progressive.unwrap_or(true);
 
     let encoded = match export_ext {
         "heic" => crate::heic::encode(rgba, options.quality.unwrap_or(80), meta)?,
-        "gif" => crate::animation::encode_still_gif(rgba, options.color.unwrap_or(256))
+        "gif" => crate::animation::encode_still_gif(rgba.clone(), options.color.unwrap_or(256))
             .map_err(|e| e.to_string())?,
         "jpg" => {
             let quality = options.quality.unwrap_or(70);
-            let bytes = codecs::encode_jpeg(&rgba, quality, progressive)?;
+            let bytes = codecs::encode_jpeg(rgba, quality, progressive)?;
             metadata::embed(bytes, meta)
         }
         "png" => {
             let colors = options.color.unwrap_or(256);
-            let bytes = codecs::encode_png(&rgba, colors)?;
+            let bytes = codecs::encode_png(rgba, colors)?;
             metadata::embed(bytes, meta)
         }
         "webp" => {
             let quality = options.quality.unwrap_or(80);
-            let bytes = codecs::encode_webp(&rgba, quality)?;
+            let bytes = codecs::encode_webp(rgba, quality)?;
             metadata::embed(bytes, meta)
         }
         "avif" => {
             let quality = options.quality.unwrap_or(50);
-            // AVIF cannot carry the ICC profile (ravif limitation): convert
-            // the pixels to sRGB instead so colors still match the source
-            if let Some(icc) = &meta.icc {
-                color::convert_rgba8_to_srgb(&mut rgba, icc);
-            }
-            codecs::encode_avif(&rgba, quality, meta.exif.as_deref())?
+            codecs::encode_avif(rgba, quality, meta.exif.as_deref())?
         }
         other => {
             return Err(format!("Unsupported file format: {other}"));
@@ -587,6 +797,80 @@ mod tests {
             mode: mode.to_string(),
             value,
         }
+    }
+
+    #[test]
+    fn preview_sizes_and_preparation_keys_follow_pixel_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tmpdir()).unwrap();
+        let path = dir.path().join("input.png");
+        test_image(960, 480).save(&path).unwrap();
+        let images = files::save_files_tmp(&[path.clone(), path]);
+        assert_eq!(images.len(), 1);
+        let src = &images[0];
+        let mut options = OptimizeOptions {
+            export_ext: Some("jpg".into()),
+            quality: Some(72),
+            resize: Some(resize_opts("LONG_EDGE", 800)),
+            ..Default::default()
+        };
+        let first = optimize_grid(src, &options).unwrap();
+        let small = preview(&first, &options, true).unwrap();
+        let full = preview(&first, &options, false).unwrap();
+        assert_eq!(image::image_dimensions(small).unwrap(), (640, 320));
+        assert_eq!(image::image_dimensions(full).unwrap(), (800, 400));
+        let key = preparation_id(src, "jpg", &options).unwrap();
+        options.quality = Some(91);
+        options.progressive = Some(false);
+        assert_eq!(preparation_id(src, "jpg", &options).unwrap(), key);
+        let second = optimize_grid(src, &options).unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(image::image_dimensions(&second.url).unwrap(), (800, 400));
+        for other in [
+            OptimizeOptions {
+                keep_metadata: Some(false),
+                ..options.clone()
+            },
+            OptimizeOptions {
+                keep_10bit: Some(false),
+                ..options.clone()
+            },
+            OptimizeOptions {
+                resize: None,
+                ..options.clone()
+            },
+        ] {
+            assert_ne!(preparation_id(src, "jpg", &other).unwrap(), key);
+        }
+        options.resize = None;
+        let original = optimize_grid(src, &options).unwrap();
+        assert_eq!(image::image_dimensions(&original.url).unwrap(), (960, 480));
+        let mut invalid = first.clone();
+        invalid.id = "../file".into();
+        assert!(preview(&invalid, &options, true).is_err());
+    }
+
+    #[test]
+    fn grid_heic_preview_is_lazy_and_uses_encoded_pixels() {
+        let _ = fs::create_dir_all(tmpdir());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.png");
+        test_image(96, 64).save(&path).unwrap();
+        let src = files::save_files_tmp(&[path]).pop().unwrap();
+        let opts = OptimizeOptions {
+            export_ext: Some("heic".into()),
+            ..Default::default()
+        };
+        let out = optimize_grid(&src, &opts).unwrap();
+        assert!(out.preview_url.is_none());
+        assert!(!get_file_path(&out.id, "preview.png").is_file());
+        let decoded =
+            heifer::decode_rgba8(&fs::read(&out.url).unwrap(), &Default::default()).unwrap();
+        let full = preview(&out, &opts, false).unwrap();
+        assert_eq!(
+            image::open(full).unwrap().into_rgba8().into_raw(),
+            decoded.data
+        );
     }
 
     #[test]
@@ -695,6 +979,45 @@ mod tests {
         let reread = metadata::extract(&embedded);
         assert_eq!(reread.exif.as_deref(), Some(b"fake-exif-payload".as_ref()));
         assert_eq!(reread.icc.as_deref(), Some(b"fake-icc-payload".as_ref()));
+    }
+
+    /// Run alone with --release bench_quality_changes -- --ignored --nocapture.
+    /// Compare identical encodes, forcing a cold pixel cache only on one side.
+    #[test]
+    #[ignore]
+    fn bench_quality_changes() {
+        fs::create_dir_all(tmpdir()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("4k.png");
+        test_image(3840, 2160).save(&path).unwrap();
+        let src = files::save_files_tmp(&[path]).pop().unwrap();
+        let mut times = [Vec::new(), Vec::new()];
+        for quality in [70, 73, 76, 79, 82, 85] {
+            let options = OptimizeOptions {
+                export_ext: Some("jpg".into()),
+                quality: Some(quality),
+                resize: Some(resize_opts("LONG_EDGE", 1600)),
+                ..Default::default()
+            };
+            clear_frames();
+            let mut reference = None;
+            for bucket in &mut times {
+                let start = std::time::Instant::now();
+                let out = optimize_grid(&src, &options).unwrap();
+                bucket.push(start.elapsed());
+                let bytes = fs::read(&out.url).unwrap();
+                fs::remove_file(out.url).unwrap(); // final result cache must miss
+                if let Some(first) = &reference {
+                    assert!(first == &bytes);
+                }
+                reference = Some(bytes);
+            }
+        }
+        for (name, samples) in ["cold", "warm"].into_iter().zip(&mut times) {
+            samples.remove(0);
+            samples.sort();
+            println!("{name}: median {:?} (5 JPEG encodes)", samples[2]);
+        }
     }
 
     /// perf sanity vs sharp; run with:

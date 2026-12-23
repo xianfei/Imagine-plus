@@ -354,10 +354,8 @@ final class AppStore {
     }
 
     private func markForReoptimize(at idx: Int, scheduleNow: Bool = true) {
-        let id = tasks[idx].id
-        runningJobs[id]?.cancel()
-        runningJobs.removeValue(forKey: id)
-
+        // A Rust call already on the worker queue cannot be cancelled. Keep its
+        // slot until it returns. Revision checks discard the obsolete result.
         tasks[idx].revision += 1
         tasks[idx].status = .pending
         tasks[idx].optimized = nil
@@ -374,7 +372,9 @@ final class AppStore {
     private func schedulePendingJobs() {
         let limit = maxConcurrency
         while runningJobs.count < limit {
-            guard let nextIdx = tasks.firstIndex(where: { $0.status == .pending }) else {
+            let ready: (TaskItem) -> Bool = { $0.status == .pending && self.runningJobs[$0.id] == nil }
+            let active = activeCompareTaskID.flatMap { id in tasks.firstIndex { $0.id == id && ready($0) } }
+            guard let nextIdx = active ?? tasks.firstIndex(where: ready) else {
                 break
             }
             let task = tasks[nextIdx]

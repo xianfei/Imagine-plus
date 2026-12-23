@@ -8,6 +8,7 @@ use crate::metadata::{Cicp, Meta};
 use crate::types::ResizeOptions;
 
 /// Decoded image pixels preserving either 8-bit or full 16-bit precision.
+#[derive(Clone)]
 pub enum PixelBuffer {
     Rgba8(RgbaImage),
     Rgba16 {
@@ -69,6 +70,14 @@ pub fn u16_to_u10(val: u16) -> u16 {
 
 /// Resize either an 8-bit or 16-bit pixel buffer with Lanczos3, preserving bit depth.
 pub fn resize_buffer(buf: PixelBuffer, resize: &ResizeOptions) -> Result<PixelBuffer, String> {
+    Ok(resize_borrowed(&buf, resize)?.unwrap_or(buf))
+}
+
+/// None means no resize. Never copy a cached source just to feed the resizer.
+pub(crate) fn resize_borrowed(
+    buf: &PixelBuffer,
+    resize: &ResizeOptions,
+) -> Result<Option<PixelBuffer>, String> {
     let (width, height) = buf.dimensions();
     let value = resize.value.max(1);
 
@@ -76,7 +85,7 @@ pub fn resize_buffer(buf: PixelBuffer, resize: &ResizeOptions) -> Result<PixelBu
         "LONG_EDGE" => {
             let long = width.max(height);
             if long <= value {
-                return Ok(buf);
+                return Ok(None);
             }
             let scale = f64::from(value) / f64::from(long);
             scaled_dims(width, height, scale)
@@ -84,7 +93,7 @@ pub fn resize_buffer(buf: PixelBuffer, resize: &ResizeOptions) -> Result<PixelBu
         "SHORT_EDGE" => {
             let short = width.min(height);
             if short <= value {
-                return Ok(buf);
+                return Ok(None);
             }
             let scale = f64::from(value) / f64::from(short);
             scaled_dims(width, height, scale)
@@ -93,20 +102,19 @@ pub fn resize_buffer(buf: PixelBuffer, resize: &ResizeOptions) -> Result<PixelBu
         _ => {
             let factor = f64::from(value) / 100.0;
             if (factor - 1.0).abs() < f64::EPSILON {
-                return Ok(buf);
+                return Ok(None);
             }
             scaled_dims(width, height, factor)
         }
     };
 
     if new_width == width && new_height == height {
-        return Ok(buf);
+        return Ok(None);
     }
 
     match buf {
-        PixelBuffer::Rgba8(rgba) => {
-            crate::codecs::resize(rgba, new_width, new_height).map(PixelBuffer::Rgba8)
-        }
+        PixelBuffer::Rgba8(rgba) => crate::codecs::resize_ref(rgba, new_width, new_height)
+            .map(|img| Some(PixelBuffer::Rgba8(img))),
         PixelBuffer::Rgba16 {
             width,
             height,
@@ -114,13 +122,24 @@ pub fn resize_buffer(buf: PixelBuffer, resize: &ResizeOptions) -> Result<PixelBu
             source_bit_depth,
         } => {
             let src = fir::images::ImageRef::new(
-                width,
-                height,
-                bytemuck::cast_slice(&data),
+                *width,
+                *height,
+                bytemuck::cast_slice(data),
                 fir::PixelType::U16x4,
             )
             .map_err(|e| e.to_string())?;
-            let mut dst = fir::images::Image::new(new_width, new_height, fir::PixelType::U16x4);
+            let out_len = (new_width as usize)
+                .checked_mul(new_height as usize)
+                .and_then(|n| n.checked_mul(4))
+                .ok_or("resize dimensions overflow")?;
+            let mut out_u16 = vec![0u16; out_len];
+            let mut dst = fir::images::Image::from_slice_u8(
+                new_width,
+                new_height,
+                bytemuck::cast_slice_mut(&mut out_u16),
+                fir::PixelType::U16x4,
+            )
+            .map_err(|e| e.to_string())?;
             fir::Resizer::new()
                 .resize(
                     &src,
@@ -129,15 +148,12 @@ pub fn resize_buffer(buf: PixelBuffer, resize: &ResizeOptions) -> Result<PixelBu
                         .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3)),
                 )
                 .map_err(|e| e.to_string())?;
-            let out_len = (new_width as usize) * (new_height as usize) * 4;
-            let mut out_u16 = vec![0u16; out_len];
-            bytemuck::cast_slice_mut(&mut out_u16).copy_from_slice(dst.buffer());
-            Ok(PixelBuffer::Rgba16 {
+            Ok(Some(PixelBuffer::Rgba16 {
                 width: new_width,
                 height: new_height,
                 data: out_u16,
-                source_bit_depth,
-            })
+                source_bit_depth: *source_bit_depth,
+            }))
         }
     }
 }
@@ -156,16 +172,14 @@ pub fn convert_rgba8_to_srgb(rgba: &mut RgbaImage, icc: &[u8]) {
         return;
     };
     let output = ColorProfile::new_srgb();
-    let Ok(transform) = input.create_transform_8bit(
+    let Ok(transform) = input.create_in_place_transform_8bit(
         Layout::Rgba,
         &output,
-        Layout::Rgba,
         TransformOptions::default(),
     ) else {
         return;
     };
-    let src = rgba.as_raw().to_vec();
-    let _ = transform.transform(&src, rgba.as_mut());
+    let _ = transform.transform(rgba.as_mut());
 }
 
 /// Convert a 16-bit RGBA buffer (potentially HDR PQ/HLG or wide-gamut SDR)
@@ -241,6 +255,7 @@ fn dither_u16_to_u8(width: u32, height: u32, data: &[u16]) -> RgbaImage {
     let mut out = vec![0u8; row_len * (height as usize)];
     out.par_chunks_exact_mut(row_len)
         .zip(data.par_chunks_exact(row_len))
+        .with_min_len((4096 / width.max(1) as usize).max(1))
         .enumerate()
         .for_each(|(y, (out_row, src_row))| {
             let y_u32 = y as u32;
@@ -661,7 +676,7 @@ pub fn linear_bt2020_f16_to_rgba16(
 }
 
 /// Write a 16-bit PNG atomically, streaming row-by-row and choosing RGB16 when
-/// fully opaque (25% smaller & faster for camera RAW). Embeds `cICP` (with
+/// fully opaque (one fewer channel per pixel). Embeds `cICP` (with
 /// PNG-required RGB matrix `0`) and optional `eXIf` chunks.
 pub fn write_rgba16_png(
     width: u32,
@@ -680,7 +695,7 @@ pub fn write_rgba16_png(
         return Err("PNG RGBA16 buffer length mismatch".into());
     }
 
-    let opaque = data.par_chunks_exact(4).all(|px| px[3] == 65535);
+    let opaque = data.par_chunks_exact(4).with_min_len(4096).all(|px| px[3] == 65535);
     let temp = tempfile::NamedTempFile::new_in(crate::files::tmpdir())
         .map_err(|e| e.to_string())?;
     {
@@ -746,59 +761,36 @@ pub fn write_rgba16_png(
     Ok(())
 }
 
-/// Write an 8-bit preview PNG atomically with fast compression and zero full-image clone.
-/// Uses RGB8 when fully opaque.
-pub fn write_rgba8_png_fast(rgba: &RgbaImage, path: &std::path::Path) -> Result<(), String> {
-    use std::io::{BufWriter, Write};
-
-    let (width, height) = rgba.dimensions();
-    let raw = rgba.as_raw();
-    let opaque = raw.par_chunks_exact(4).all(|px| px[3] == 255);
-    let temp = tempfile::NamedTempFile::new_in(crate::files::tmpdir())
-        .map_err(|e| e.to_string())?;
-    {
-        let mut writer = BufWriter::new(temp.as_file());
-        let mut encoder = png::Encoder::new(&mut writer, width, height);
-        encoder.set_color(if opaque {
-            png::ColorType::Rgb
-        } else {
-            png::ColorType::Rgba
-        });
-        encoder.set_depth(png::BitDepth::Eight);
-        encoder.set_compression(png::Compression::Fast);
-        encoder.set_filter(png::Filter::Sub);
-        let mut png_writer = encoder.write_header().map_err(|e| e.to_string())?;
-        if opaque {
-            let row_len = (width as usize) * 4;
-            let mut row_buf = vec![0u8; (width as usize) * 3];
-            {
-                let mut stream = png_writer.stream_writer().map_err(|e| e.to_string())?;
-                for src_row in raw.chunks_exact(row_len) {
-                    for (dst, src) in row_buf.chunks_exact_mut(3).zip(src_row.chunks_exact(4)) {
-                        dst[0] = src[0];
-                        dst[1] = src[1];
-                        dst[2] = src[2];
-                    }
-                    stream.write_all(&row_buf).map_err(|e| e.to_string())?;
-                }
-                stream.finish().map_err(|e| e.to_string())?;
-            }
-            png_writer.finish().map_err(|e| e.to_string())?;
-        } else {
-            png_writer
-                .write_image_data(raw)
-                .map_err(|e| e.to_string())?;
-            png_writer.finish().map_err(|e| e.to_string())?;
-        }
-        writer.flush().map_err(|e| e.to_string())?;
-    }
-    temp.persist(path).map_err(|e| e.to_string())?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::{f16_to_f32, pq_eotf, pq_oetf};
+
+    #[test]
+    fn borrowed_resize_keeps_16_bit_samples_and_does_not_modify_source() {
+        let pixel = [1025u16, 32769, 60234, u16::MAX];
+        let source = super::PixelBuffer::Rgba16 {
+            width: 64,
+            height: 32,
+            data: pixel.repeat(64 * 32),
+            source_bit_depth: 16,
+        };
+        let resize = crate::types::ResizeOptions {
+            enabled: true,
+            mode: "SCALE".into(),
+            value: 50,
+        };
+        let resized = super::resize_borrowed(&source, &resize).unwrap().unwrap();
+        assert_eq!(source.dimensions(), (64, 32));
+        assert_eq!(resized.dimensions(), (32, 16));
+        let super::PixelBuffer::Rgba16 { data, .. } = resized else {
+            panic!("lost precision")
+        };
+        for px in data.chunks_exact(4) {
+            for (actual, expected) in px.iter().zip(pixel) {
+                assert!(actual.abs_diff(expected) <= 2);
+            }
+        }
+    }
 
     #[test]
     fn f16_to_f32_edge_cases() {

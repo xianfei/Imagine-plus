@@ -9,10 +9,15 @@ pub fn resize(rgba: RgbaImage, new_width: u32, new_height: u32) -> Result<RgbaIm
         return Ok(rgba);
     }
 
-    let src = fir::images::Image::from_vec_u8(
+    resize_ref(&rgba, new_width, new_height)
+}
+
+pub(crate) fn resize_ref(rgba: &RgbaImage, new_width: u32, new_height: u32) -> Result<RgbaImage, String> {
+    let (width, height) = rgba.dimensions();
+    let src = fir::images::ImageRef::new(
         width,
         height,
-        rgba.into_raw(),
+        rgba.as_raw(),
         fir::PixelType::U8x4,
     )
     .map_err(|e| e.to_string())?;
@@ -151,6 +156,7 @@ pub fn encode_avif(
     let (width, height) = rgba.dimensions();
 
     let mut encoder = ravif::Encoder::new()
+        .with_num_threads(Some(crate::resources::codec_threads()))
         .with_quality(quality as f32)
         .with_speed(4)
         .with_bit_depth(ravif::BitDepth::Eight);

@@ -26,6 +26,8 @@ private struct FfiEnvelope<T: Decodable>: Decodable {
 private struct OptimizePayload: Encodable {
     let image: ImageFile
     let options: OptimizeOptions
+    let grid = true
+    var thumbnail = false
 }
 
 private struct SaveFilesPayload: Encodable {
@@ -80,6 +82,10 @@ enum RustBridge {
         return value
     }
 
+    static func clearMemoryCache() {
+        imagine_clear_memory_cache()
+    }
+
     static func cleanTmpDir() {
         imagine_clean_tmpdir()
     }
@@ -104,6 +110,15 @@ enum RustBridge {
             }
             let ptr = json.withCString { imagine_optimize($0) }
             return try decodeResponse(ptr)
+        }
+    }
+
+    static func sourcePreview(image: ImageFile, options: OptimizeOptions, thumbnail: Bool = false) async throws -> URL {
+        try await runBlocking {
+            let data = try JSONEncoder().encode(OptimizePayload(image: image, options: options, thumbnail: thumbnail))
+            let json = String(decoding: data, as: UTF8.self)
+            let path: String = try decodeResponse(json.withCString { imagine_source_preview($0) })
+            return URL(fileURLWithPath: path)
         }
     }
 

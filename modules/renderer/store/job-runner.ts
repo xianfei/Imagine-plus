@@ -52,9 +52,9 @@ export default class JobRunner {
     const { store } = this
     if (!store) return null
     const state = store.getState()
-    return state.tasks.find((task) => (
-      task.status === TaskStatus.PENDING && !this.runningTasks.has(task.id)
-    ))
+    const ready = (task: ITaskItem) => task.status === TaskStatus.PENDING && !this.runningTasks.has(task.id)
+    const active = state.globals.activeId
+    return (active && state.tasks.find((task) => task.id === active && ready(task))) || state.tasks.find(ready)
   }
 
   private isCurrentTask(task: ITaskItem) {

@@ -44,7 +44,7 @@ struct DecodedImageSequence: @unchecked Sendable {
                     return maxDim
                 }
                 let naturalMax = Int(max(pixelSize.width, pixelSize.height))
-                return naturalMax > 0 ? min(naturalMax, 4096) : 4096
+                return naturalMax > 0 ? naturalMax : 4096
             }()
 
             var opts: [CFString: Any] = [
@@ -71,33 +71,25 @@ struct DecodedImageSequence: @unchecked Sendable {
 
         // Animated sequence: decode frames + per-frame delays
         let frameLimit = min(count, 240)
+        // Keep live animation buffers bounded too. Never upscale a small frame.
+        let budget = (maxPixelDimension ?? 4096) <= 640 ? 24 : 192
+        let framePixels = budget * 1024 * 1024 / (hdrEnabled ? 8 : 4) / frameLimit
+        let aspect = max(pixelSize.width, pixelSize.height, 1) / max(min(pixelSize.width, pixelSize.height), 1)
+        let frameDimension = max(1, min(maxPixelDimension ?? 4096, Int(sqrt(CGFloat(framePixels) * aspect))))
         var frames: [CGImage] = []
         var durations: [TimeInterval] = []
         frames.reserveCapacity(frameLimit)
         durations.reserveCapacity(frameLimit)
 
         for index in 0..<frameLimit {
-            let cgImage: CGImage?
-            if let maxDim = maxPixelDimension {
-                var opts: [CFString: Any] = [
-                    kCGImageSourceCreateThumbnailFromImageAlways: true,
-                    kCGImageSourceCreateThumbnailWithTransform: true,
-                    kCGImageSourceThumbnailMaxPixelSize: maxDim,
-                    kCGImageSourceDecodeRequest: decodeRequest,
-                ]
-                if hdrEnabled {
-                    opts[kCGImageSourceShouldAllowFloat] = true
-                }
-                cgImage = CGImageSourceCreateThumbnailAtIndex(source, index, opts as CFDictionary)
-            } else {
-                var opts: [CFString: Any] = [
-                    kCGImageSourceDecodeRequest: decodeRequest,
-                ]
-                if hdrEnabled {
-                    opts[kCGImageSourceShouldAllowFloat] = true
-                }
-                cgImage = CGImageSourceCreateImageAtIndex(source, index, opts as CFDictionary)
-            }
+            var opts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: frameDimension,
+                kCGImageSourceDecodeRequest: decodeRequest,
+            ]
+            if hdrEnabled { opts[kCGImageSourceShouldAllowFloat] = true }
+            let cgImage = CGImageSourceCreateThumbnailAtIndex(source, index, opts as CFDictionary)
             guard let cgImage else { continue }
             frames.append(cgImage)
             durations.append(frameDuration(source: source, index: index))
@@ -152,7 +144,30 @@ private enum ImageDecodeExecutor {
         attributes: .concurrent
     )
 
-    static func decode(
+    private struct Key: Hashable {
+        let url: URL
+        let dimension: Int?
+        let hdr: Bool
+        let viewer: Bool
+    }
+
+    @MainActor private static var pending: [Key: Task<DecodedImageSequence?, Never>] = [:]
+
+    @MainActor static func decode(
+        url: URL, maxPixelDimension: Int?, hdrEnabled: Bool, highPriority: Bool
+    ) async -> DecodedImageSequence? {
+        let key = Key(url: url, dimension: maxPixelDimension, hdr: hdrEnabled, viewer: highPriority)
+        if let existing = pending[key] { return await existing.value }
+        let work = Task {
+            await performDecode(url: url, maxPixelDimension: maxPixelDimension,
+                                hdrEnabled: hdrEnabled, highPriority: highPriority)
+        }
+        pending[key] = work
+        defer { pending[key] = nil }
+        return await work.value
+    }
+
+    private static func performDecode(
         url: URL,
         maxPixelDimension: Int?,
         hdrEnabled: Bool,
@@ -203,6 +218,17 @@ final class ImageSequenceCache: @unchecked Sendable {
         return c
     }()
 
+    private let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global())
+
+    private init() {
+        pressure.setEventHandler { [weak self] in
+            self?.cache.removeAllObjects()
+            self?.viewerCache.removeAllObjects()
+            RustBridge.clearMemoryCache()
+        }
+        pressure.resume()
+    }
+
     final class Box {
         let sequence: DecodedImageSequence
         init(_ sequence: DecodedImageSequence) {
@@ -232,10 +258,11 @@ final class ImageSequenceCache: @unchecked Sendable {
         highPriority: Bool = false
     ) {
         let target = highPriority ? viewerCache : cache
-        let bytesPerPixel = hdrEnabled ? 8 : 4
         let approxBytes = sequence.frames.reduce(0) { acc, img in
-            acc + img.width * img.height * bytesPerPixel
+            acc + img.bytesPerRow * img.height
         }
+        guard approxBytes <= target.totalCostLimit,
+              !sequence.isAnimated || approxBytes <= target.totalCostLimit / 4 else { return }
         target.setObject(
             Box(sequence),
             forKey: key(url: url, maxPixelDimension: maxPixelDimension, hdrEnabled: hdrEnabled),
@@ -262,7 +289,7 @@ struct NativeImageView: View {
     @State private var frameIndex: Int = 0
 
     private var currentKey: LoadKey {
-        LoadKey(url: url, hdrEnabled: hdrEnabled)
+        LoadKey(dimension: maxPixelDimension, url: url, hdrEnabled: hdrEnabled)
     }
 
     private var resolvedSequence: DecodedImageSequence? {
@@ -355,6 +382,7 @@ struct NativeImageView: View {
     }
 
     private struct LoadKey: Equatable {
+        let dimension: Int?
         let url: URL
         let hdrEnabled: Bool
     }

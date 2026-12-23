@@ -1,5 +1,5 @@
-use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, OnceLock};
+use crate::cache::Cache;
+use std::sync::Arc;
 
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
@@ -14,33 +14,24 @@ const MIN_DPI: u32 = 36;
 const MAX_DPI: u32 = 600;
 const MAX_SIDE: f32 = 12_000.0;
 const MAX_PIXELS: f64 = 64_000_000.0;
-const PDF_CACHE_CAPACITY: usize = 4;
+pub(crate) static DOCUMENTS: Cache<Pdf> = Cache::new(4);
 
-fn pdf_cache() -> &'static Mutex<VecDeque<(String, Arc<Pdf>)>> {
-    static CACHE: OnceLock<Mutex<VecDeque<(String, Arc<Pdf>)>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(VecDeque::with_capacity(PDF_CACHE_CAPACITY)))
+fn document(
+    source_id: &str,
+    load: impl FnOnce() -> Result<Vec<u8>, String>,
+) -> Result<Arc<Pdf>, String> {
+    DOCUMENTS.load(source_id, crate::resources::cache_budget() / 2, || {
+        let bytes = load()?;
+        // The document retains its source bytes plus parsed objects.
+        let cost = bytes.len().saturating_mul(2);
+        let pdf = Pdf::new(bytes).map_err(|e| format!("failed to parse PDF: {e}"))?;
+        Ok((pdf, cost))
+    })
 }
 
-fn get_or_parse_pdf(source_id: &str, pdf_bytes: &[u8]) -> Result<Arc<Pdf>, String> {
-    {
-        let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(pos) = cache.iter().position(|(k, _)| k == source_id) {
-            let entry = cache.remove(pos).expect("position valid");
-            let pdf = Arc::clone(&entry.1);
-            cache.push_back(entry);
-            return Ok(pdf);
-        }
-    }
-
-    let parsed = Arc::new(Pdf::new(pdf_bytes.to_vec()).map_err(|e| format!("failed to parse PDF: {e}"))?);
-    let mut cache = pdf_cache().lock().unwrap_or_else(|e| e.into_inner());
-    if cache.iter().all(|(k, _)| k != source_id) {
-        if cache.len() >= PDF_CACHE_CAPACITY {
-            cache.pop_front();
-        }
-        cache.push_back((source_id.to_string(), Arc::clone(&parsed)));
-    }
-    Ok(parsed)
+pub(crate) fn import(source_id: &str, bytes: Vec<u8>) -> Result<u32, String> {
+    let pdf = document(source_id, || Ok(bytes))?;
+    u32::try_from(pdf.pages().len()).map_err(|_| "PDF has too many pages".into())
 }
 
 /// Detect a PDF file by scanning for the `%PDF-` signature in the first 1 KiB
@@ -125,14 +116,15 @@ fn compute_scale(
 /// reusing parsed `Pdf` documents across pages sharing `source_id`.
 pub fn render_page_cached(
     source_id: &str,
-    pdf_bytes: &[u8],
+    path: &std::path::Path,
     page_index: u32,
     dpi: u32,
     white_bg: bool,
     resize: Option<&ResizeOptions>,
+    max_side: Option<u32>,
 ) -> Result<RgbaImage, String> {
-    let pdf = get_or_parse_pdf(source_id, pdf_bytes)?;
-    render_parsed_page(&pdf, page_index, dpi, white_bg, resize)
+    let pdf = document(source_id, || std::fs::read(path).map_err(|e| e.to_string()))?;
+    render_parsed_page(&pdf, page_index, dpi, white_bg, resize, max_side)
 }
 
 /// Rasterize a single PDF page to straight (unpremultiplied) RGBA8 pixels.
@@ -144,7 +136,7 @@ pub fn render_page(
     resize: Option<&ResizeOptions>,
 ) -> Result<RgbaImage, String> {
     let pdf = Pdf::new(pdf_bytes.to_vec()).map_err(|e| format!("failed to parse PDF: {e}"))?;
-    render_parsed_page(&pdf, page_index, dpi, white_bg, resize)
+    render_parsed_page(&pdf, page_index, dpi, white_bg, resize, None)
 }
 
 fn render_parsed_page(
@@ -153,6 +145,7 @@ fn render_parsed_page(
     dpi: u32,
     white_bg: bool,
     resize: Option<&ResizeOptions>,
+    max_side: Option<u32>,
 ) -> Result<RgbaImage, String> {
     let pages = pdf.pages();
     let page = pages
@@ -160,14 +153,17 @@ fn render_parsed_page(
         .ok_or_else(|| format!("PDF page {} out of range ({})", page_index + 1, pages.len()))?;
 
     let (page_w, page_h) = page.render_dimensions();
-    let (x_scale, y_scale) = compute_scale(page_w, page_h, dpi, resize)?;
+    let (mut scale, _) = compute_scale(page_w, page_h, dpi, resize)?;
+    if let Some(side) = max_side {
+        scale = scale.min(side as f32 / page_w.max(page_h));
+    }
 
     let cache = RenderCache::new();
     let interpreter_settings = InterpreterSettings::default();
     let render_settings = RenderSettings::default();
     let pixmap_settings = PixmapSettings {
-        x_scale,
-        y_scale,
+        x_scale: scale,
+        y_scale: scale,
         bg_color: if white_bg { WHITE } else { TRANSPARENT },
     };
 
@@ -281,14 +277,20 @@ mod tests {
 
         // Lower-left corner (y near bottom in screen space) is red on page 1.
         let red_px = p1_72.get_pixel(10, 90).0;
-        assert!(red_px[0] > 230 && red_px[1] < 20 && red_px[2] < 20 && red_px[3] == 255, "got {red_px:?}");
+        assert!(
+            red_px[0] > 230 && red_px[1] < 20 && red_px[2] < 20 && red_px[3] == 255,
+            "got {red_px:?}"
+        );
         // Unpainted top-right corner is opaque white when white_bg = true.
         assert_eq!(p1_72.get_pixel(90, 10).0, [255, 255, 255, 255]);
 
         // Page 2 draws blue, and white_bg = false keeps unpainted corner transparent.
         let p2_trans = render_page(&pdf, 1, 72, false, None).unwrap();
         let blue_px = p2_trans.get_pixel(10, 90).0;
-        assert!(blue_px[2] > 230 && blue_px[0] < 20 && blue_px[3] == 255, "got {blue_px:?}");
+        assert!(
+            blue_px[2] > 230 && blue_px[0] < 20 && blue_px[3] == 255,
+            "got {blue_px:?}"
+        );
         assert_eq!(p2_trans.get_pixel(90, 10).0[3], 0);
 
         // Resize LONG_EDGE rasterizes directly to target size.
@@ -306,13 +308,52 @@ mod tests {
         .unwrap();
         assert_eq!(resized.dimensions(), (150, 150));
         // Cached multi-page rendering reuses the parsed PDF document.
-        let cached_p1 = render_page_cached("test-cache-doc", &pdf, 0, 72, true, None).unwrap();
-        let cached_p2 = render_page_cached("test-cache-doc", &pdf, 1, 72, false, None).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.pdf");
+        fs::write(&path, &pdf).unwrap();
+        let cached_p1 = render_page_cached("test-cache-doc", &path, 0, 72, true, None, None).unwrap();
+        fs::remove_file(&path).unwrap(); // cache hit must not re-open the source
+        let cached_p2 = render_page_cached("test-cache-doc", &path, 1, 72, false, None, None).unwrap();
         assert_eq!(cached_p1.dimensions(), (100, 100));
         assert_eq!(cached_p2.dimensions(), (100, 100));
         assert!(cached_p1.get_pixel(10, 90)[0] > 230);
         assert!(cached_p2.get_pixel(10, 90)[2] > 230);
         assert_eq!(cached_p2.get_pixel(90, 10)[3], 0);
+    }
+
+    #[test]
+    fn grid_defers_pdf_preview_and_keeps_raster_settings_separate() {
+        let _ = fs::create_dir_all(tmpdir());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("grid.pdf");
+        fs::write(&path, make_two_page_pdf()).unwrap();
+        let pages = files::save_files_tmp(&[path]);
+        let mut options = OptimizeOptions {
+            export_ext: Some("jpg".into()),
+            pdf_dpi: Some(72),
+            ..Default::default()
+        };
+        let output = pipeline::optimize_grid(&pages[0], &options).unwrap();
+        assert!(output.source_preview_url.is_none());
+        let dense = OptimizeOptions { pdf_dpi: Some(600), ..options.clone() };
+        let thumb = pipeline::preview(&pages[0], &dense, true).unwrap();
+        assert_eq!(image::image_dimensions(thumb).unwrap(), (640, 640));
+        let original = pipeline::preview(&pages[0], &dense, false).unwrap();
+        assert!(image::image_dimensions(original).unwrap().0 > 640);
+        let a = pipeline::preview(&pages[0], &options, false).unwrap();
+        options.quality = Some(45);
+        assert_eq!(a, pipeline::preview(&pages[0], &options, false).unwrap());
+        assert_eq!(image::image_dimensions(&a).unwrap(), (100, 100));
+        options.pdf_dpi = Some(144);
+        options.pdf_white_bg = Some(false);
+        let b = pipeline::preview(&pages[1], &options, false).unwrap();
+        let img = image::open(&b).unwrap().into_rgba8();
+        assert_eq!(img.dimensions(), (200, 200));
+        assert_eq!(img.get_pixel(180, 10)[3], 0);
+        assert!(img.get_pixel(10, 190)[2] > 230);
+        let c = pipeline::preview(&pages[0], &options, false).unwrap();
+        assert_ne!(a, c);
+        assert_ne!(b, c);
     }
 
     #[test]

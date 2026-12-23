@@ -22,7 +22,7 @@ fn check(code: ffi::avifResult) -> Result<()> {
 }
 
 fn threads() -> i32 {
-    std::thread::available_parallelism().map_or(1, |n| n.get().min(4) as i32)
+    crate::resources::codec_threads() as i32
 }
 
 // The caller keeps the libavif image owning this data alive during the copy.

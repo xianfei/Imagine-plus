@@ -5,6 +5,7 @@ struct TaskCardView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.colorScheme) private var colorScheme
 
+    @State private var pdfThumbnail: URL?
     @State private var isHovered: Bool = false
     @State private var draftSliderValue: Double = 80
     @State private var isDraggingSlider: Bool = false
@@ -135,14 +136,27 @@ struct TaskCardView: View {
                 return displayFile.displayFileURL
             }()
 
-            NativeImageView(
-                url: previewURL,
-                paused: task.previewPaused,
-                maxPixelDimension: 640,
-                hdrEnabled: store.preferences.hdrPreview,
-                dynamicRange: .constrainedHigh,
-                contentMode: .fit
-            )
+            ZStack {
+                if let url = displayFile.ext == .pdf ? pdfThumbnail : previewURL {
+                    NativeImageView(
+                        url: url,
+                        paused: task.previewPaused,
+                        maxPixelDimension: 640,
+                        hdrEnabled: store.preferences.hdrPreview,
+                        dynamicRange: .constrainedHigh,
+                        contentMode: .fit
+                    )
+                    .id(displayFile.id)
+                }
+            }
+            .task(id: displayFile.ext == .pdf ? task.revision : nil) {
+                guard displayFile.ext == .pdf else { return }
+                pdfThumbnail = nil
+                try? await Task.sleep(for: .milliseconds(75))
+                guard !Task.isCancelled else { return }
+                let url = try? await RustBridge.sourcePreview(image: displayFile, options: task.options, thumbnail: true)
+                if !Task.isCancelled { pdfThumbnail = url }
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .opacity(task.status == .processing ? 0.55 : 1.0)
 

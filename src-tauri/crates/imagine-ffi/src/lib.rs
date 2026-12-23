@@ -60,6 +60,10 @@ fn guarded<T: Serialize, F: FnOnce() -> Result<T, String>>(f: F) -> *mut c_char 
 struct OptimizeRequest {
     image: ImageFile,
     options: OptimizeOptions,
+    #[serde(default)]
+    grid: bool,
+    #[serde(default)]
+    thumbnail: bool,
 }
 
 #[derive(Deserialize)]
@@ -75,6 +79,12 @@ struct SaveFilesRequest {
 struct SaveFileRequest {
     image: ImageFile,
     file_path: String,
+}
+
+/// Drop unused decoded buffers without removing any disk files.
+#[no_mangle]
+pub extern "C" fn imagine_clear_memory_cache() {
+    let _ = catch_unwind(imagine_core::clear_memory_cache);
 }
 
 /// Wipe and recreate the temporary working directory (`$TMPDIR/imagine`).
@@ -102,7 +112,20 @@ pub unsafe extern "C" fn imagine_optimize(request_json: *const c_char) -> *mut c
     guarded(|| {
         let raw = read_c_str(request_json)?;
         let req: OptimizeRequest = serde_json::from_str(raw).map_err(|e| e.to_string())?;
-        pipeline::optimize(&req.image, &req.options)
+        if req.grid {
+            pipeline::optimize_grid(&req.image, &req.options)
+        } else {
+            pipeline::optimize(&req.image, &req.options)
+        }
+    })
+}
+
+/// Decode a card thumbnail or the full source on demand.
+#[no_mangle]
+pub unsafe extern "C" fn imagine_source_preview(request_json: *const c_char) -> *mut c_char {
+    guarded(|| {
+        let req: OptimizeRequest = serde_json::from_str(read_c_str(request_json)?).map_err(|e| e.to_string())?;
+        pipeline::preview(&req.image, &req.options, req.thumbnail)
     })
 }
 
@@ -176,6 +199,7 @@ mod tests {
             assert_eq!(resp["err"], serde_json::Value::Null);
             assert_eq!(resp["ok"], "/tmp/photo.webp");
 
+            std::fs::create_dir_all(files::tmpdir()).unwrap();
             // Import a real fixture and optimize via FFI
             let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../imagine-core/tests/fixtures/animation.png");

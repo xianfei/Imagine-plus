@@ -4,7 +4,8 @@ import Popper from './Popper'
 import Icon from './Icon'
 import ImageOptions from './ImageOptions'
 import SizeReduce from './SizeReduce'
-import AnimationBadge, { previewUrl } from './AnimationBadge'
+import AnimationBadge from './AnimationBadge'
+import usePreview from './usePreview'
 import TargetTypeSelect from './TargetTypeSelect'
 import {
   ITaskItem,
@@ -34,6 +35,11 @@ export interface ITaskDispatchProps {
   onSave(task: ITaskItem, type: SaveType): void
   onOptionsChange(id: string, options: IOptimizeOptions): void
   onExportChange(id: string, ext: SupportedExt, firstFrameOnly?: boolean): void
+}
+
+function Thumbnail({ task }: ITaskProps) {
+  const src = usePreview(task.optimized || task.image, task.options, task.previewPaused, true)
+  return src ? <img src={src} loading="lazy" decoding="async" alt="" /> : null
 }
 
 class TaskView extends PureComponent<ITaskProps & ITaskDispatchProps, Empty> {
@@ -99,12 +105,7 @@ class TaskView extends PureComponent<ITaskProps & ITaskDispatchProps, Empty> {
     return (
       <div className={classnames('task-view', `-${task.status}`)} onContextMenu={this.handleContextMenu}>
         <div className="image-view" onClick={this.handleClick}>
-          <img
-            src={previewUrl(destImage, task.previewPaused)}
-            loading="lazy"
-            decoding="async"
-            alt="Loading..."
-          />
+          <Thumbnail task={task} />
           <AnimationBadge task={task} playable={!!destImage.posterUrl} />
           {options.resize?.enabled && (
             <span className="resize-tag">RESIZED</span>

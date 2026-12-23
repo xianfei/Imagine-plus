@@ -14,6 +14,23 @@ struct CompareSheetView: View {
     @State private var splitRatio: CGFloat = 0.5
     @State private var imagePixelSize: CGSize = .zero
     @State private var viewportSize: CGSize = .zero
+    @State private var failedSource: SourceKey?
+    @State private var sourcePreview: (key: SourceKey, url: URL)?
+    private struct SourceKey: Equatable {
+        let id: String
+        let dpi: Int?
+        let white: Bool?
+        let resize: ResizeOptions?
+    }
+    private var sourceKey: SourceKey {
+        let pdf = task.image.ext == .pdf
+        return SourceKey(id: task.image.id, dpi: pdf ? task.options.pdfDpi : nil,
+                         white: pdf ? task.options.pdfWhiteBg : nil, resize: pdf ? task.options.resize : nil)
+    }
+    private var viewerDimension: Int? {
+        // For stills, request original pixels only when inspecting at 1:1.
+        hasAutoFitted && zoom >= 1 && !task.image.isAnimated ? nil : 4096
+    }
     @State private var hasAutoFitted: Bool = false
 
     @State private var draftSliderValue: Double = 80
@@ -89,6 +106,21 @@ struct CompareSheetView: View {
                 NSCursor.pop()
             }
         }
+        .task(id: sourceKey) {
+            guard task.image.ext == .raw || task.image.ext == .pdf else { return }
+            let key = sourceKey
+            failedSource = nil
+            do {
+                let url = try await RustBridge.sourcePreview(image: task.image, options: task.options)
+                guard !Task.isCancelled else { return }
+                sourcePreview = (key, url)
+            } catch {
+                if !Task.isCancelled {
+                    failedSource = key
+                    store.showToast(error.localizedDescription)
+                }
+            }
+        }
         .onChange(of: task.options) { _, _ in
             if !isDraggingSlider {
                 draftSliderValue = currentMetricValue
@@ -125,52 +157,33 @@ struct CompareSheetView: View {
     // MARK: - Image Canvas & Split Comparison
 
     private func imageCanvas(in containerSize: CGSize) -> some View {
-        let beforeURL = task.previewPaused
+        let sourceURL = sourcePreview?.key == sourceKey ? sourcePreview?.url : nil
+        let beforeURL = sourceURL ?? (task.previewPaused
             ? (task.image.posterFileURL ?? task.image.displayFileURL)
-            : task.image.displayFileURL
+            : task.image.displayFileURL)
         let afterFile = task.optimized ?? task.image
-        let afterURL = task.previewPaused
+        let afterURL = task.optimized == nil ? beforeURL : task.previewPaused
             ? (afterFile.posterFileURL ?? afterFile.displayFileURL)
             : afterFile.displayFileURL
 
         let displayWidth = max(imagePixelSize.width, 320) * zoom
         let displayHeight = max(imagePixelSize.height, 240) * zoom
 
+        let requiresSource = (task.image.ext == .pdf || task.image.ext == .raw)
+            && (stage != .after || task.optimized == nil)
+        let waitingForSource = requiresSource && sourceURL == nil
         return ZStack {
-            switch stage {
-            case .before:
-                NativeImageView(
-                    url: beforeURL,
-                    paused: task.previewPaused,
-                    maxPixelDimension: 4096,
-                    hdrEnabled: store.preferences.hdrPreview,
-                    dynamicRange: .high,
-                    highPriority: true,
-                    contentMode: .fit,
-                    onLoadedSize: handleImageLoaded
-                )
-                .frame(width: displayWidth, height: displayHeight)
-
-            case .after:
-                NativeImageView(
-                    url: afterURL,
-                    paused: task.previewPaused,
-                    maxPixelDimension: 4096,
-                    hdrEnabled: store.preferences.hdrPreview,
-                    dynamicRange: .high,
-                    highPriority: true,
-                    contentMode: .fit,
-                    onLoadedSize: handleImageLoaded
-                )
-                .frame(width: displayWidth, height: displayHeight)
-
-            case .compare:
-                ZStack {
-                    // Right side: Optimized (full underneath)
+            if waitingForSource {
+                if failedSource == sourceKey {
+                    Image(systemName: "photo.badge.exclamationmark")
+                }
+            } else {
+                switch stage {
+                case .before:
                     NativeImageView(
-                        url: afterURL,
+                        url: beforeURL,
                         paused: task.previewPaused,
-                        maxPixelDimension: 4096,
+                        maxPixelDimension: viewerDimension,
                         hdrEnabled: store.preferences.hdrPreview,
                         dynamicRange: .high,
                         highPriority: true,
@@ -179,29 +192,57 @@ struct CompareSheetView: View {
                     )
                     .frame(width: displayWidth, height: displayHeight)
 
-                    // Left side: Original (vector clip avoids 8-bit SDR mask rasterization)
+                case .after:
                     NativeImageView(
-                        url: beforeURL,
+                        url: afterURL,
                         paused: task.previewPaused,
-                        maxPixelDimension: 4096,
+                        maxPixelDimension: viewerDimension,
                         hdrEnabled: store.preferences.hdrPreview,
                         dynamicRange: .high,
                         highPriority: true,
-                        contentMode: .fit
+                        contentMode: .fit,
+                        onLoadedSize: handleImageLoaded
                     )
                     .frame(width: displayWidth, height: displayHeight)
-                    .clipShape(HorizontalSplitClip(ratio: splitRatio))
 
-                    // Draggable divider line + Liquid Glass thumb (shown once image dimensions are ready)
-                    if imagePixelSize.width > 0 {
-                        compareDivider(width: displayWidth, height: displayHeight)
+                case .compare:
+                    ZStack {
+                        // Right side: Optimized (full underneath)
+                        NativeImageView(
+                            url: afterURL,
+                            paused: task.previewPaused,
+                            maxPixelDimension: viewerDimension,
+                            hdrEnabled: store.preferences.hdrPreview,
+                            dynamicRange: .high,
+                            highPriority: true,
+                            contentMode: .fit,
+                            onLoadedSize: handleImageLoaded
+                        )
+                        .frame(width: displayWidth, height: displayHeight)
+
+                        // Left side: Original (vector clip avoids 8-bit SDR mask rasterization)
+                        NativeImageView(
+                            url: beforeURL,
+                            paused: task.previewPaused,
+                            maxPixelDimension: viewerDimension,
+                            hdrEnabled: store.preferences.hdrPreview,
+                            dynamicRange: .high,
+                            highPriority: true,
+                            contentMode: .fit
+                        )
+                        .frame(width: displayWidth, height: displayHeight)
+                        .clipShape(HorizontalSplitClip(ratio: splitRatio))
+
+                        // Draggable divider line + Liquid Glass thumb (shown once image dimensions are ready)
+                        if imagePixelSize.width > 0 {
+                            compareDivider(width: displayWidth, height: displayHeight)
+                        }
                     }
+                    .coordinateSpace(name: "compareImageSpace")
+                    .frame(width: displayWidth, height: displayHeight)
                 }
-                .coordinateSpace(name: "compareImageSpace")
-                .frame(width: displayWidth, height: displayHeight)
             }
-
-            if task.status == .processing || imagePixelSize.width == 0 {
+            if task.status == .processing || (failedSource != sourceKey && (imagePixelSize.width == 0 || waitingForSource)) {
                 ProgressView()
                     .controlSize(.large)
                     .padding(18)

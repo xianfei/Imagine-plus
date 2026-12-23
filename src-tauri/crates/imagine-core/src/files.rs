@@ -1,7 +1,7 @@
-use std::collections::HashSet;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use md5::{Digest, Md5};
 use rayon::prelude::*;
@@ -13,6 +13,7 @@ pub fn tmpdir() -> PathBuf {
 }
 
 pub fn clean_tmpdir() {
+    crate::clear_memory_cache();
     let dir = tmpdir();
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::create_dir_all(&dir);
@@ -26,34 +27,18 @@ fn md5_hex(data: &[u8]) -> String {
     hex::encode(Md5::digest(data))
 }
 
-/// Fast content fingerprint for multi-100 MB RAW files: hashes file length plus
-/// the full file when small (<= 256 KiB), or the first and last 64 KiB otherwise.
-fn raw_fingerprint_hex(path: &Path, len: u64) -> std::io::Result<String> {
-    const FULL_HASH_LIMIT: u64 = 256 * 1024;
-    const CHUNK_LEN: usize = 65536;
-
+/// Stream a file through MD5 (64 KiB buffer) without loading multi-100 MB RAW files into RAM.
+pub(crate) fn md5_file(path: &Path) -> std::io::Result<String> {
     let mut file = fs::File::open(path)?;
     let mut hasher = Md5::new();
-    hasher.update(len.to_le_bytes());
-
-    if len <= FULL_HASH_LIMIT {
-        let mut buf = [0u8; CHUNK_LEN];
-        loop {
-            let n = file.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            hasher.update(&buf[..n]);
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
         }
-    } else {
-        let mut buf = vec![0u8; CHUNK_LEN];
-        file.read_exact(&mut buf)?;
-        hasher.update(&buf);
-        file.seek(SeekFrom::End(-(CHUNK_LEN as i64)))?;
-        file.read_exact(&mut buf)?;
-        hasher.update(&buf);
+        hasher.update(&buf[..n]);
     }
-
     Ok(hex::encode(hasher.finalize()))
 }
 
@@ -75,10 +60,7 @@ pub(crate) fn sniff_raw_bytes(ext_lower: &str, header: &[u8]) -> bool {
     }
 
     // Olympus / OM System ORF variants
-    if header.starts_with(b"IIRO")
-        || header.starts_with(b"IIRS")
-        || header.starts_with(b"MMOR")
-    {
+    if header.starts_with(b"IIRO") || header.starts_with(b"IIRS") || header.starts_with(b"MMOR") {
         return true;
     }
 
@@ -132,10 +114,7 @@ fn has_ftyp_brand(bytes: &[u8], brand: &[u8; 4]) -> bool {
         _ => return false,
     };
 
-    &bytes[8..12] == brand
-        || bytes[16..box_end]
-            .chunks_exact(4)
-            .any(|b| b == brand)
+    &bytes[8..12] == brand || bytes[16..box_end].chunks_exact(4).any(|b| b == brand)
 }
 
 fn sniff_bytes(bytes: &[u8]) -> Option<String> {
@@ -153,9 +132,7 @@ fn sniff_bytes(bytes: &[u8]) -> Option<String> {
         }
     };
 
-    SUPPORTED_EXTS
-        .contains(&ext)
-        .then(|| ext.to_string())
+    SUPPORTED_EXTS.contains(&ext).then(|| ext.to_string())
 }
 
 /// Sniff the real image type from content, normalized the way the
@@ -209,7 +186,22 @@ pub fn flatten_files(paths: &[String]) -> Vec<PathBuf> {
     list
 }
 
-fn import_single_file(file: &PathBuf) -> Vec<ImageFile> {
+// A second import must not truncate an input being decoded by an existing job.
+fn store_source(dest: &Path, content: &[u8]) -> io::Result<()> {
+    use io::Write;
+    if dest.is_file() {
+        return Ok(());
+    }
+    let mut temp = tempfile::NamedTempFile::new_in(tmpdir())?;
+    temp.write_all(content)?;
+    match temp.persist_noclobber(dest) {
+        Ok(_) => Ok(()),
+        Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists && dest.is_file() => Ok(()),
+        Err(e) => Err(e.error),
+    }
+}
+
+fn import_single_file(file: &Path) -> Vec<ImageFile> {
     let Some(ext) = sniff_ext(file) else {
         return Vec::new();
     };
@@ -221,7 +213,7 @@ fn import_single_file(file: &PathBuf) -> Vec<ImageFile> {
         let Ok(meta) = fs::metadata(file) else {
             return Vec::new();
         };
-        let Ok(content_hash) = raw_fingerprint_hex(file, meta.len()) else {
+        let Ok(content_hash) = md5_file(file) else {
             return Vec::new();
         };
         let id = format!("{}{}", md5_hex(path_str.as_bytes()), content_hash);
@@ -242,6 +234,7 @@ fn import_single_file(file: &PathBuf) -> Vec<ImageFile> {
         }];
     }
 
+    let _permit = crate::resources::import(file.metadata().map_or(0, |m| m.len()));
     let Ok(content) = fs::read(file) else {
         return Vec::new();
     };
@@ -250,12 +243,13 @@ fn import_single_file(file: &PathBuf) -> Vec<ImageFile> {
     let size = content.len() as u64;
 
     let dest = get_file_path(&id, &ext);
-    if fs::write(&dest, &content).is_err() {
+    if let Err(err) = store_source(&dest, &content) {
+        log::warn!("Failed to cache {}: {err}", file.display());
         return Vec::new();
     }
 
     if ext == "pdf" {
-        let count = match crate::pdf::page_count(&content) {
+        let count = match crate::pdf::import(&id, content) {
             Ok(n) => n,
             Err(err) => {
                 log::warn!("Could not read PDF {}: {err}", file.display());
@@ -303,7 +297,10 @@ fn import_single_file(file: &PathBuf) -> Vec<ImageFile> {
     }
 
     let poster_url = crate::animation::poster(&content, &ext, &id).unwrap_or_else(|err| {
-        log::warn!("Could not read animation preview for {}: {err}", file.display());
+        log::warn!(
+            "Could not read animation preview for {}: {err}",
+            file.display()
+        );
         None
     });
     vec![ImageFile {
@@ -324,16 +321,33 @@ fn import_single_file(file: &PathBuf) -> Vec<ImageFile> {
 
 /// Port of `saveFilesTmp`: sniff, content-address, and copy into the tmp cache in parallel.
 pub fn save_files_tmp(files: &[PathBuf]) -> Vec<ImageFile> {
-    files.par_iter().flat_map(import_single_file).collect()
+    // Directories and explicit paths can overlap. Never write the same cache file twice.
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<_> = files.iter().filter(|path| seen.insert(*path)).collect();
+    io_pool().install(|| {
+        unique
+            .par_iter()
+            .flat_map_iter(|file| import_single_file(file))
+            .collect()
+    })
+}
+
+fn io_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(std::thread::available_parallelism().map_or(1, |n| n.get().min(3)))
+            .thread_name(|n| format!("imagine-io-{n}"))
+            .build()
+            .expect("create file I/O pool")
+    })
 }
 
 /// Port of `reext`: swap the extension of the original name,
 /// preserving an already-matching extension's case.
 pub fn reext(filename: &str, ext: &str) -> String {
     let path = Path::new(filename);
-    let current = path
-        .extension()
-        .map(|e| e.to_string_lossy().to_lowercase());
+    let current = path.extension().map(|e| e.to_string_lossy().to_lowercase());
 
     match current.as_deref() {
         Some(cur) if cur == ext || (cur == "jpeg" && ext == "jpg") => filename.to_string(),
@@ -414,8 +428,14 @@ mod tests {
         assert!(sniff_raw_bytes("iiq", b"IIIICwaR\x01\0\0\0"));
 
         // Canon CR3 (major brand and compatible brand)
-        assert!(sniff_raw_bytes("cr3", b"\0\0\0\x18ftypcrx \0\0\0\x01isomcrx "));
-        assert!(sniff_raw_bytes("cr3", b"\0\0\0\x18ftypisom\0\0\0\x01isomcrx "));
+        assert!(sniff_raw_bytes(
+            "cr3",
+            b"\0\0\0\x18ftypcrx \0\0\0\x01isomcrx "
+        ));
+        assert!(sniff_raw_bytes(
+            "cr3",
+            b"\0\0\0\x18ftypisom\0\0\0\x01isomcrx "
+        ));
 
         // Canon CRW (CIFF)
         assert!(sniff_raw_bytes("crw", b"II\x1a\0\0\0HEAPCCDR"));
@@ -507,108 +527,134 @@ mod tests {
         let saved = save_files(&imgs, SaveType::NewDir, Some(dir.path()));
         assert_eq!(saved.len(), 2);
         assert_eq!(fs::read(dir.path().join("photo.png")).unwrap(), b"first");
-        assert_eq!(fs::read(dir.path().join("photo(1).png")).unwrap(), b"second");
+        assert_eq!(
+            fs::read(dir.path().join("photo(1).png")).unwrap(),
+            b"second"
+        );
+        let mut aliases = imgs.clone();
+        aliases[0].original_name = "A/Photo.jpg".into();
+        let out = tempfile::tempdir().unwrap();
+        let saved = save_files(&aliases, SaveType::NewDir, Some(out.path()));
+        assert_eq!(saved.len(), 2);
+        let mut contents: Vec<_> = fs::read_dir(out.path())
+            .unwrap()
+            .map(|e| fs::read(e.unwrap().path()).unwrap())
+            .collect();
+        contents.sort();
+        assert_eq!(contents, [b"first".to_vec(), b"second".to_vec()]);
+
+        for (i, ext) in ["jpg", "webp"].iter().enumerate() {
+            aliases[i].original_name = out
+                .path()
+                .join(format!("same.{ext}"))
+                .to_string_lossy()
+                .into_owned();
+        }
+        assert_eq!(save_files(&aliases, SaveType::Over, None).len(), 2);
+        assert_eq!(fs::read(out.path().join("same.png")).unwrap(), b"second");
+        assert_eq!(save_files(&aliases, SaveType::NewName, None).len(), 2);
+        assert_eq!(fs::read(out.path().join("same(1).png")).unwrap(), b"first");
+        assert_eq!(fs::read(out.path().join("same(2).png")).unwrap(), b"second");
+        fs::remove_file(src_a).unwrap();
+        assert_eq!(save_files(&aliases[..1], SaveType::NewName, None).len(), 0);
+        assert!(!out.path().join("same(3).png").exists());
+    }
+
+    #[test]
+    fn raw_identity_covers_middle_of_large_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.dng");
+        let mut data = vec![0; 512 * 1024];
+        data[..4].copy_from_slice(b"II*\0");
+        std::fs::write(&path, &data).unwrap();
+        let before = super::md5_file(&path).unwrap();
+        data[256 * 1024] = 1;
+        std::fs::write(&path, &data).unwrap();
+        assert_ne!(before, super::md5_file(&path).unwrap());
     }
 }
 
-/// Port of `unoccupiedFile`: `/path/to/a.png` -> `/path/to/a(1).png` ...
-pub fn unoccupied_file(file_path: &Path) -> PathBuf {
-    if !file_path.exists() {
-        return file_path.to_path_buf();
-    }
-
-    let stem = file_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let ext = file_path
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
-    let dir = file_path.parent().unwrap_or_else(|| Path::new(""));
-
-    for index in 1.. {
-        let candidate = dir.join(format!("{stem}({index}){ext}"));
-        if !candidate.exists() {
-            return candidate;
+// Publish a complete file without replacing any existing directory entry.
+// Let the destination filesystem decide whether names alias (case, Unicode, etc.).
+fn publish_new(mut temp: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    let stem = path.file_stem().unwrap_or_default();
+    let mut candidate = path.to_owned();
+    for index in 1u64.. {
+        match temp.persist_noclobber(&candidate) {
+            Ok(_) => return Ok(()),
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => temp = e.file,
+            Err(e) => return Err(e.error),
         }
+        let mut name = stem.to_os_string();
+        name.push(format!("({index})"));
+        if let Some(ext) = path.extension() {
+            name.push(".");
+            name.push(ext);
+        }
+        candidate.set_file_name(name);
     }
-
     unreachable!()
 }
 
-fn unoccupied_file_claimed(file_path: &Path, claimed: &HashSet<PathBuf>) -> PathBuf {
-    if !file_path.exists() && !claimed.contains(file_path) {
-        return file_path.to_path_buf();
+fn stage_new(
+    image: &ImageFile,
+    directory: Option<&Path>,
+) -> io::Result<(tempfile::NamedTempFile, PathBuf)> {
+    let mut path = PathBuf::from(reext(&image.original_name, &image.ext));
+    if let Some(dir) = directory {
+        path = dir.join(path.file_name().ok_or(io::ErrorKind::InvalidInput)?);
     }
-
-    let stem = file_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let ext = file_path
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
-    let dir = file_path.parent().unwrap_or_else(|| Path::new(""));
-
-    for index in 1.. {
-        let candidate = dir.join(format!("{stem}({index}){ext}"));
-        if !candidate.exists() && !claimed.contains(&candidate) {
-            return candidate;
-        }
-    }
-
-    unreachable!()
+    let mut src = fs::File::open(get_file_path(&image.id, &image.ext))?;
+    let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+    io::copy(&mut src, &mut temp)?;
+    Ok((temp, path))
 }
 
-/// Port of `saveFiles`: resolve collision-free destinations sequentially, then
-/// copy optimized files out of the tmp cache in parallel.
-/// Per-file copy errors are logged but do not abort the batch. The returned
-/// IDs let the renderer mark only successfully written results as saved.
+/// Keep overwrite order deterministic, even for aliases. For new files, stage
+/// bounded batches in parallel and assign final names in input order.
 pub fn save_files(
     images: &[ImageFile],
     save_type: SaveType,
     dirname: Option<&Path>,
 ) -> Vec<String> {
-    let mut claimed = HashSet::with_capacity(images.len());
-    let mut plan = Vec::with_capacity(images.len());
-
-    for image in images {
-        let mut save_path = PathBuf::from(reext(&image.original_name, &image.ext));
-
-        match save_type {
-            SaveType::Over | SaveType::SaveAs => {}
-            SaveType::NewName => {
-                save_path = unoccupied_file_claimed(&save_path, &claimed);
-                claimed.insert(save_path.clone());
-            }
-            SaveType::NewDir => {
-                let Some(dir) = dirname else {
-                    return Vec::new();
-                };
-                let name = save_path.file_name().map(PathBuf::from).unwrap_or_default();
-                save_path = unoccupied_file_claimed(&dir.join(name), &claimed);
-                claimed.insert(save_path.clone());
+    let directory = match save_type {
+        SaveType::NewDir if dirname.is_none() => return Vec::new(),
+        SaveType::NewDir => dirname,
+        SaveType::NewName => None,
+        SaveType::Over | SaveType::SaveAs => {
+            return images
+                .iter()
+                .filter_map(|image| {
+                    let path = PathBuf::from(reext(&image.original_name, &image.ext));
+                    save_file(image, &path)
+                        .map_err(|e| log::error!("failed to save {}: {e}", path.display()))
+                        .ok()
+                        .map(|_| image.id.clone())
+                })
+                .collect();
+        }
+    };
+    let mut saved = Vec::new();
+    for batch in images.chunks(6) {
+        let staged: Vec<_> = io_pool().install(|| {
+            batch
+                .par_iter()
+                .map(|image| stage_new(image, directory))
+                .collect()
+        });
+        for (image, result) in batch.iter().zip(staged) {
+            match result.and_then(|(temp, path)| publish_new(temp, &path)) {
+                Ok(()) => saved.push(image.id.clone()),
+                Err(e) => log::error!("failed to save {}: {e}", image.original_name),
             }
         }
-
-        let src = get_file_path(&image.id, &image.ext);
-        plan.push((image.id.clone(), src, save_path));
     }
-
-    plan.into_par_iter()
-        .filter_map(|(id, src, save_path)| match fs::copy(&src, &save_path) {
-            Ok(_) => Some(id),
-            Err(err) => {
-                log::error!("failed to save {}: {err}", save_path.display());
-                None
-            }
-        })
-        .collect()
+    saved
 }
 
 pub fn save_file(image: &ImageFile, file_path: &Path) -> Result<(), String> {
+    static OVERWRITE: Mutex<()> = Mutex::new(());
+    let _lock = OVERWRITE.lock().unwrap_or_else(|e| e.into_inner());
     let src = get_file_path(&image.id, &image.ext);
     fs::copy(&src, file_path)
         .map(|_| ())

@@ -31,6 +31,7 @@ export interface ImagineAPI {
   ipcSend<T extends keyof RendererIpcPayload>(channel: T, payload: RendererIpcPayload[T]): void,
   ipcSendSync<T extends keyof RendererIpcPayload>(channel: T, payload: RendererIpcPayload[T]): unknown
   ipcListen<T extends keyof MainIpcPayload>(channel: T, listener: (payload: MainIpcPayload[T]) => void): void | Promise<void>
+  preview?(request: IOptimizeRequest, thumbnail: boolean): Promise<string>
   optimize: AsyncCall<IOptimizeRequest, IImageFile>
   openExternal(link: string): void;
 

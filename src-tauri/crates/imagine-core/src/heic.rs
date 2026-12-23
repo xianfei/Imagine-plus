@@ -72,11 +72,11 @@ pub fn write_rgba_preview(
     Ok(())
 }
 
-pub fn encode(rgba: RgbaImage, quality: u8, meta: &Meta) -> Result<Vec<u8>, String> {
+pub fn encode(rgba: &RgbaImage, quality: u8, meta: &Meta) -> Result<Vec<u8>, String> {
     let options = EncodeOptions::new().with_quality(quality);
     let (width, height) = rgba.dimensions();
     if meta.icc.is_none() && meta.exif.is_none() && meta.cicp.is_none() {
-        return heifer::encode_rgba8(width, height, &rgba, &options).map_err(|e| e.to_string());
+        return heifer::encode_rgba8(width, height, rgba, &options).map_err(|e| e.to_string());
     }
 
     let mut metadata = Metadata::new();
@@ -84,7 +84,7 @@ pub fn encode(rgba: RgbaImage, quality: u8, meta: &Meta) -> Result<Vec<u8>, Stri
     metadata.icc_profile = meta.icc.as_ref().map(|icc| icc.to_vec());
     let has_alpha = rgba.pixels().any(|pixel| pixel[3] != 255);
     // Heifer's metadata-aware encoder takes u16 samples even for 8-bit images.
-    let samples = rgba.into_raw().into_iter().map(u16::from).collect();
+    let samples = rgba.as_raw().iter().copied().map(u16::from).collect();
     let image = Image::new(width, height, 8, has_alpha, samples);
     heifer::encode_with_metadata(&image, &metadata, &options).map_err(|e| e.to_string())
 }

@@ -184,6 +184,10 @@ export function createTauriAPI(): ImagineAPI {
       }
     },
 
+    async preview({ image, options }, thumbnail) {
+      return convertFileSrc(await invoke<string>('preview', { image, options, thumbnail }))
+    },
+
     async optimize(request) {
       const result = await invoke<IImageFile>('optimize', {
         image: request.image,

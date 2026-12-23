@@ -114,6 +114,7 @@ pub fn run() {
             commands::file_select,
             commands::folder_select,
             commands::optimize,
+            commands::preview,
             commands::save,
             commands::sync,
             commands::store_get_all,

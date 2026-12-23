@@ -159,9 +159,15 @@ pub async fn optimize(
     options.progressive = Some(state.config.get_bool("progressive", true));
     options.keep_10bit = Some(state.config.get_bool("keep10bit", true));
 
-    tauri::async_runtime::spawn_blocking(move || pipeline::optimize(&image, &options))
+    tauri::async_runtime::spawn_blocking(move || pipeline::optimize_grid(&image, &options))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn preview(image: ImageFile, options: OptimizeOptions, thumbnail: bool) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || pipeline::preview(&image, &options, thumbnail))
+        .await.map_err(|e| e.to_string())?
 }
 
 /// Port of handleIpcFileSave: dialogs + batch copy out of the tmp cache.
