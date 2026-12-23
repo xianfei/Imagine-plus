@@ -1,7 +1,9 @@
+use std::collections::HashMap;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use md5::{Digest, Md5};
 use rayon::prelude::*;
@@ -14,9 +16,50 @@ pub fn tmpdir() -> PathBuf {
 
 pub fn clean_tmpdir() {
     crate::clear_memory_cache();
+    raw_stats().lock().unwrap_or_else(|e| e.into_inner()).clear();
     let dir = tmpdir();
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::create_dir_all(&dir);
+}
+
+static RAW_STATS: OnceLock<Mutex<HashMap<String, (u64, SystemTime)>>> = OnceLock::new();
+
+fn raw_stats() -> &'static Mutex<HashMap<String, (u64, SystemTime)>> {
+    RAW_STATS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn record_raw_stat(id: &str, len: u64, mtime: SystemTime) {
+    let mut map = raw_stats().lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= 2048 && !map.contains_key(id) {
+        map.clear();
+    }
+    map.insert(id.to_owned(), (len, mtime));
+}
+
+/// Skip re-hashing multi-100 MB RAW files when size and mtime still match import time.
+/// Falls back to a full MD5 check whenever metadata changed or was evicted.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub(crate) fn verify_raw_unchanged(path: &Path, expected_id: &str) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    let mtime = meta.modified().ok();
+    if let Some(mtime) = mtime {
+        let hit = raw_stats()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(expected_id)
+            .copied();
+        if hit == Some((meta.len(), mtime)) {
+            return Ok(());
+        }
+    }
+    let digest = md5_file(path).map_err(|e| e.to_string())?;
+    if !expected_id.ends_with(&digest) {
+        return Err("RAW file changed since import. Re-import the current file.".into());
+    }
+    if let Some(mtime) = mtime {
+        record_raw_stat(expected_id, meta.len(), mtime);
+    }
+    Ok(())
 }
 
 pub fn get_file_path(id: &str, ext: &str) -> PathBuf {
@@ -210,18 +253,29 @@ fn import_single_file(file: &Path) -> Vec<ImageFile> {
     // Keep RAW files in place: avoid copying 60–100+ MB into tmpdir and
     // preserve the real camera extension required by macOS ImageIO / CIRAWFilter.
     if ext == "raw" {
-        let Ok(meta) = fs::metadata(file) else {
+        let Ok(before) = fs::metadata(file) else {
             return Vec::new();
         };
         let Ok(content_hash) = md5_file(file) else {
             return Vec::new();
         };
         let id = format!("{}{}", md5_hex(path_str.as_bytes()), content_hash);
+        let size = match fs::metadata(file) {
+            Ok(after) => {
+                if let (Ok(m1), Ok(m2)) = (before.modified(), after.modified()) {
+                    if before.len() == after.len() && m1 == m2 {
+                        record_raw_stat(&id, after.len(), m2);
+                    }
+                }
+                after.len()
+            }
+            Err(_) => before.len(),
+        };
         let original = path_str.into_owned();
         return vec![ImageFile {
             id,
             url: original.clone(),
-            size: meta.len(),
+            size,
             ext,
             original_name: original.clone(),
             source_preview_url: None,
@@ -572,6 +626,102 @@ mod tests {
         std::fs::write(&path, &data).unwrap();
         assert_ne!(before, super::md5_file(&path).unwrap());
     }
+
+    #[test]
+    fn verify_raw_unchanged_uses_stat_cache_and_catches_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shot.dng");
+        let mut data = vec![0; 128];
+        data[..4].copy_from_slice(b"II*\0");
+        std::fs::write(&path, &data).unwrap();
+
+        let digest = super::md5_file(&path).unwrap();
+        let id = format!("prefix{digest}");
+        let meta = std::fs::metadata(&path).unwrap();
+        super::record_raw_stat(&id, meta.len(), meta.modified().unwrap());
+        assert!(super::verify_raw_unchanged(&path, &id).is_ok());
+
+        // Different length invalidates stat cache and triggers MD5 check.
+        data.push(7);
+        std::fs::write(&path, &data).unwrap();
+        assert!(super::verify_raw_unchanged(&path, &id).is_err());
+
+        // Restoring original content after clearing cache succeeds via MD5 fallback.
+        data.pop();
+        std::fs::write(&path, &data).unwrap();
+        super::raw_stats().lock().unwrap().remove(&id);
+        assert!(super::verify_raw_unchanged(&path, &id).is_ok());
+    }
+
+    #[test]
+    fn publish_copy_noclobber_avoids_collisions() {
+        use std::io::Write;
+
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("photo.png");
+        std::fs::write(&target, b"existing").unwrap();
+
+        let mut temp = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+        temp.write_all(b"new-content").unwrap();
+        super::publish_copy_noclobber(&mut temp, &target).unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing");
+        assert_eq!(
+            std::fs::read(dir.path().join("photo(1).png")).unwrap(),
+            b"new-content"
+        );
+    }
+}
+
+fn is_noclobber_unsupported(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::Unsupported
+        || (cfg!(unix) && matches!(err.raw_os_error(), Some(1 | 18 | 45 | 95)))
+}
+
+fn candidate_path(path: &Path, stem: &std::ffi::OsStr, index: u64) -> PathBuf {
+    let mut candidate = path.to_owned();
+    let mut name = stem.to_os_string();
+    name.push(format!("({index})"));
+    if let Some(ext) = path.extension() {
+        name.push(".");
+        name.push(ext);
+    }
+    candidate.set_file_name(name);
+    candidate
+}
+
+// Fallback for filesystems like exFAT/FAT32 where persist_noclobber's hard link
+// is unsupported. Uses O_CREAT | O_EXCL (`create_new(true)`) so aliases never clobber.
+fn publish_copy_noclobber(temp: &mut tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    let stem = path.file_stem().unwrap_or_default();
+    let mut candidate = path.to_owned();
+    for index in 1u64.. {
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut dst) => {
+                use io::Write;
+                let res = temp
+                    .as_file_mut()
+                    .seek(SeekFrom::Start(0))
+                    .and_then(|_| io::copy(temp.as_file_mut(), &mut dst))
+                    .and_then(|_| dst.flush());
+                if let Err(err) = res {
+                    drop(dst);
+                    let _ = fs::remove_file(&candidate);
+                    return Err(err);
+                }
+                return Ok(());
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                candidate = candidate_path(path, stem, index);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
 }
 
 // Publish a complete file without replacing any existing directory entry.
@@ -583,15 +733,12 @@ fn publish_new(mut temp: tempfile::NamedTempFile, path: &Path) -> io::Result<()>
         match temp.persist_noclobber(&candidate) {
             Ok(_) => return Ok(()),
             Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => temp = e.file,
+            Err(mut e) if is_noclobber_unsupported(&e.error) => {
+                return publish_copy_noclobber(&mut e.file, path);
+            }
             Err(e) => return Err(e.error),
         }
-        let mut name = stem.to_os_string();
-        name.push(format!("({index})"));
-        if let Some(ext) = path.extension() {
-            name.push(".");
-            name.push(ext);
-        }
-        candidate.set_file_name(name);
+        candidate = candidate_path(path, stem, index);
     }
     unreachable!()
 }

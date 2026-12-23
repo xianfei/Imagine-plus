@@ -16,6 +16,7 @@ interface ImageViewerProps {
   beforeSrc?: string
   afterSrc?: string
   compareMode?: boolean
+  loading?: boolean
 }
 
 interface ImageViewerState {
@@ -220,7 +221,7 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
     } = this.state
 
     const {
-      compareMode, beforeSrc, afterSrc, src,
+      compareMode, beforeSrc, afterSrc, src, loading,
     } = this.props
 
     if (imageError) {
@@ -283,6 +284,10 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
       )
     }
     this.image = null
+
+    if (loading) {
+      return <div className="image-loading" aria-label="Loading" />
+    }
 
     return null
   }

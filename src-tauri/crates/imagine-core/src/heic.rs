@@ -2,7 +2,11 @@ use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use heifer::{EncodeOptions, Image, Metadata};
-use image::{codecs::png::PngEncoder, ImageEncoder, RgbaImage};
+use image::{
+    codecs::png::{CompressionType, FilterType, PngEncoder},
+    ImageEncoder, RgbaImage,
+};
+use rayon::prelude::*;
 
 use img_parts::Bytes;
 
@@ -48,26 +52,67 @@ pub fn decode_still(bytes: &[u8]) -> Result<(PixelBuffer, Meta), String> {
     Ok((PixelBuffer::Rgba8(rgba), meta))
 }
 
-/// Write an RGBA8 preview PNG atomically (preserving an optional ICC profile).
+/// Write an 8-bit preview PNG atomically with fast compression and RGB8 when opaque,
+/// preserving an optional ICC profile.
 pub fn write_rgba_preview(
     rgba: &RgbaImage,
     icc: Option<&[u8]>,
     path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let (width, height) = rgba.dimensions();
+    let raw = rgba.as_raw();
+    let opaque = raw.par_chunks_exact(4).with_min_len(4096).all(|px| px[3] == 255);
     let temp = tempfile::NamedTempFile::new_in(crate::files::tmpdir())?;
-    let mut writer = BufWriter::new(temp.as_file());
-    let mut encoder = PngEncoder::new(&mut writer);
-    if let Some(profile) = icc {
-        encoder.set_icc_profile(profile.to_vec())?;
+    {
+        let mut writer = BufWriter::new(temp.as_file());
+        if let Some(profile) = icc {
+            let mut encoder = PngEncoder::new_with_quality(
+                &mut writer,
+                CompressionType::Fast,
+                FilterType::Sub,
+            );
+            encoder.set_icc_profile(profile.to_vec())?;
+            if opaque {
+                let mut rgb = Vec::with_capacity((width as usize) * (height as usize) * 3);
+                for px in raw.chunks_exact(4) {
+                    rgb.extend_from_slice(&px[..3]);
+                }
+                encoder.write_image(&rgb, width, height, image::ExtendedColorType::Rgb8)?;
+            } else {
+                encoder.write_image(raw, width, height, image::ExtendedColorType::Rgba8)?;
+            }
+        } else {
+            let mut encoder = png::Encoder::new(&mut writer, width, height);
+            encoder.set_color(if opaque {
+                png::ColorType::Rgb
+            } else {
+                png::ColorType::Rgba
+            });
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.set_compression(png::Compression::Fast);
+            encoder.set_filter(png::Filter::Sub);
+            let mut png_writer = encoder.write_header()?;
+            if opaque {
+                let row_len = (width as usize) * 4;
+                let mut row_buf = vec![0u8; (width as usize) * 3];
+                {
+                    let mut stream = png_writer.stream_writer()?;
+                    for src_row in raw.chunks_exact(row_len) {
+                        for (dst, src) in row_buf.chunks_exact_mut(3).zip(src_row.chunks_exact(4)) {
+                            dst.copy_from_slice(&src[..3]);
+                        }
+                        stream.write_all(&row_buf)?;
+                    }
+                    stream.finish()?;
+                }
+                png_writer.finish()?;
+            } else {
+                png_writer.write_image_data(raw)?;
+                png_writer.finish()?;
+            }
+        }
+        writer.flush()?;
     }
-    encoder.write_image(
-        rgba.as_raw(),
-        rgba.width(),
-        rgba.height(),
-        image::ExtendedColorType::Rgba8,
-    )?;
-    writer.flush()?;
-    drop(writer);
     temp.persist(path)?;
     Ok(())
 }
@@ -143,5 +188,43 @@ pub fn write_preview(encoded: &[u8], path: &Path) -> Result<(), Box<dyn std::err
             let (rgba, icc) = color::convert_16bit_to_srgb8(width, height, &data, &meta, true);
             write_rgba_preview(&rgba, icc.as_deref(), path)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use image::Rgba;
+
+    #[test]
+    fn write_rgba_preview_uses_rgb_for_opaque_and_preserves_alpha_and_icc() {
+        let _ = std::fs::create_dir_all(crate::files::tmpdir());
+        let dir = tempfile::tempdir().unwrap();
+
+        let opaque = RgbaImage::from_fn(16, 12, |x, y| Rgba([x as u8 * 10, y as u8 * 15, 200, 255]));
+        let opaque_path = dir.path().join("opaque.png");
+        write_rgba_preview(&opaque, None, &opaque_path).unwrap();
+        let opaque_bytes = std::fs::read(&opaque_path).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(&opaque_bytes));
+        let reader = decoder.read_info().unwrap();
+        assert_eq!(reader.info().color_type, png::ColorType::Rgb);
+        assert_eq!(image::load_from_memory(&opaque_bytes).unwrap().to_rgba8(), opaque);
+
+        let transparent = RgbaImage::from_fn(8, 8, |x, y| {
+            Rgba([x as u8 * 20, y as u8 * 20, 120, if x < 4 { 0 } else { 255 }])
+        });
+        let fake_icc = b"fake-preview-icc-profile".to_vec();
+        let alpha_path = dir.path().join("alpha.png");
+        write_rgba_preview(&transparent, Some(&fake_icc), &alpha_path).unwrap();
+        let alpha_bytes = std::fs::read(&alpha_path).unwrap();
+        let decoder = png::Decoder::new(std::io::Cursor::new(&alpha_bytes));
+        let reader = decoder.read_info().unwrap();
+        assert_eq!(reader.info().color_type, png::ColorType::Rgba);
+        assert_eq!(
+            image::load_from_memory(&alpha_bytes).unwrap().to_rgba8(),
+            transparent
+        );
+        let meta = crate::metadata::extract(&alpha_bytes);
+        assert_eq!(meta.icc.as_deref(), Some(fake_icc.as_slice()));
     }
 }

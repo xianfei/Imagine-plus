@@ -116,27 +116,44 @@ pub fn import(len: u64) -> Permit {
     )
 }
 
-pub fn optimize(
+fn estimate(
     image: &ImageFile,
     output: &str,
     options: &OptimizeOptions,
     path: &std::path::Path,
-) -> Permit {
+) -> Cost {
     let input = image.ext.as_str();
     let high_depth = matches!(input, "heic" | "raw" | "avif" | "png");
-    let heavy = matches!(output, "heic" | "avif") || input == "raw";
+    // Only AVIF encoding spawns multiple threads internally (rav1e / libaom).
+    // heifer (HEIC), mozjpeg, libwebp, and pngquant are single-threaded.
+    let heavy_encode = matches!(output, "heic" | "avif");
     // Conservative fallback for formats without a cheap header probe. A PDF's
     // ImageFile.size is per-page, not the full document length.
     let pixels = match input {
-        "raw" => 48_000_000,
-        "heic" | "avif" => 24_000_000,
+        "raw" => 40_000_000,
+        "heic" | "avif" => 16_000_000,
         "pdf" if output == "thumbnail" => 640 * 640,
-        "pdf" => 64_000_000,
+        "pdf" => {
+            let dpi = options.pdf_dpi.unwrap_or(150).clamp(36, 600) as usize;
+            let mut pdf_pixels = dpi
+                .saturating_mul(dpi)
+                .saturating_mul(150)
+                .clamp(1_000_000, 64_000_000);
+            if let Some(resize) = options
+                .resize
+                .as_ref()
+                .filter(|r| r.enabled && r.mode == "LONG_EDGE")
+            {
+                let side = resize.value.max(1) as usize;
+                pdf_pixels = pdf_pixels.min(side.saturating_mul(side));
+            }
+            pdf_pixels
+        }
         _ => image::image_dimensions(path)
             .map_or(16_000_000, |(w, h)| (w as usize).saturating_mul(h as usize)),
     };
     let mut bytes = pixels.saturating_mul(if high_depth { 24 } else { 12 });
-    if heavy || image.poster_url.is_some() {
+    if heavy_encode || image.poster_url.is_some() {
         bytes = bytes.saturating_add(pixels.saturating_mul(16));
     }
     if let Some(resize) = options
@@ -148,25 +165,49 @@ pub fn optimize(
             .saturating_mul(resize.value as usize)
             .saturating_mul(resize.value as usize);
     }
-    let cpu = if heavy || input == "avif" {
+    let cpu = if output == "avif" {
         codec_threads()
-    } else if input == "pdf" || pixels >= 16_000_000 {
-        2
+    } else if input == "raw" || input == "avif" || pixels >= 24_000_000 {
+        2.min(cores())
     } else {
         1
     };
-    acquire(
-        Cost {
-            bytes: bytes.saturating_add(image.size as usize).max(16 * MIB),
-            cpu,
-        },
-        output == "viewer",
-    )
+    Cost {
+        bytes: bytes.saturating_add(image.size as usize).max(16 * MIB),
+        cpu,
+    }
+}
+
+pub fn optimize(
+    image: &ImageFile,
+    output: &str,
+    options: &OptimizeOptions,
+    path: &std::path::Path,
+) -> Permit {
+    acquire(estimate(image, output, options, path), output == "viewer")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_image(ext: &str) -> ImageFile {
+        ImageFile {
+            id: "sample".into(),
+            url: String::new(),
+            size: 1024,
+            ext: ext.into(),
+            original_name: format!("sample.{ext}"),
+            source_preview_url: None,
+            preview_url: None,
+            poster_url: None,
+            page_index: None,
+            page_count: None,
+            source_id: None,
+            source_path: None,
+        }
+    }
+
     #[test]
     fn enforces_both_budgets_without_stalling_large_jobs() {
         let limit = Cost { bytes: 100, cpu: 4 };
@@ -175,5 +216,47 @@ mod tests {
         assert!(!used.fits(Cost { bytes: 41, cpu: 1 }, limit));
         assert!(!used.fits(Cost { bytes: 1, cpu: 4 }, limit));
         assert!(Cost::default().fits(Cost { bytes: 101, cpu: 5 }, limit));
+    }
+
+    #[test]
+    fn estimates_match_encoder_threading_and_pdf_dpi() {
+        let missing = std::path::Path::new("nonexistent-resource-test-file");
+        let jpg_img = sample_image("jpg");
+        let opts = OptimizeOptions::default();
+
+        let heic_cost = estimate(&jpg_img, "heic", &opts, missing);
+        assert_eq!(heic_cost.cpu, 1);
+
+        let avif_cost = estimate(&jpg_img, "avif", &opts, missing);
+        assert_eq!(avif_cost.cpu, codec_threads());
+
+        let pdf_img = sample_image("pdf");
+        let pdf_150 = estimate(
+            &pdf_img,
+            "png",
+            &OptimizeOptions {
+                pdf_dpi: Some(150),
+                ..Default::default()
+            },
+            missing,
+        );
+        let pdf_600 = estimate(
+            &pdf_img,
+            "png",
+            &OptimizeOptions {
+                pdf_dpi: Some(600),
+                ..Default::default()
+            },
+            missing,
+        );
+        assert_eq!(pdf_150.cpu, 1);
+        assert!(pdf_150.bytes < 100 * MIB, "got {} bytes", pdf_150.bytes);
+        assert!(pdf_600.bytes > pdf_150.bytes * 8);
+
+        let raw_img = sample_image("raw");
+        let raw_to_jpg = estimate(&raw_img, "jpg", &opts, missing);
+        let raw_to_heic = estimate(&raw_img, "heic", &opts, missing);
+        assert!(raw_to_jpg.cpu <= 2);
+        assert!(raw_to_jpg.bytes < raw_to_heic.bytes);
     }
 }

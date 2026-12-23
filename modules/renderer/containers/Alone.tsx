@@ -68,6 +68,7 @@ function Comparison({ task, stage }: { task?: ITaskItem, stage: ImageStage }) {
       beforeSrc={before}
       afterSrc={after}
       compareMode={stage === ImageStage.compare}
+      loading={!!task}
     />
   )
 }

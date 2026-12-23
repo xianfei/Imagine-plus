@@ -115,6 +115,21 @@
     letter-spacing: 2px;
   }
 
+  .image-loading {
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    border: 3px solid rgba(153, 153, 153, 0.35);
+    border-top-color: #0cf;
+    animation: imagine-viewer-spin 0.8s linear infinite;
+  }
+
+  @keyframes imagine-viewer-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
   .react-compare-slider {
     img {
       image-rendering: pixelated;

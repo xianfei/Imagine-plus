@@ -353,6 +353,7 @@ pub fn preview(
         None
     };
     let mut oriented = small;
+    let mut rotated = false;
     if thumbnail && !matches!(image.ext.as_str(), "raw" | "heic" | "avif") {
         if let Some(o) = frame
             .meta
@@ -365,17 +366,17 @@ pub fn preview(
                 oriented.unwrap_or_else(|| frame.pixels.clone()),
                 o,
             ));
+            rotated = true;
         }
     }
     if let Some(pixels) = oriented {
-        write_source_preview(
-            &Frame {
-                pixels,
-                meta: frame.meta.clone(),
-            },
-            &dest,
-            image.ext == "raw",
-        )?;
+        let mut meta = frame.meta.clone();
+        if rotated {
+            // Pixels are already rotated; strip stale EXIF orientation so 16-bit HDR PNGs
+            // are not rotated a second time by viewers.
+            meta.exif = None;
+        }
+        write_source_preview(&Frame { pixels, meta }, &dest, image.ext == "raw")?;
     } else {
         write_source_preview(&frame, &dest, image.ext == "raw")?;
     }
@@ -389,10 +390,7 @@ fn decode_raw(image: &ImageFile, inter: &Path) -> Result<(PixelBuffer, Meta), St
             let path = Path::new(image.source_path.as_deref().unwrap_or(&image.original_name));
             // RAW files stay at their original path. A deferred preview or a
             // cache miss must not label different content with the old ID.
-            let digest = crate::files::md5_file(path).map_err(|e| e.to_string())?;
-            if !image.id.ends_with(&digest) {
-                return Err("RAW file changed since import. Re-import the current file.".into());
-            }
+            crate::files::verify_raw_unchanged(path, &image.id)?;
             match native_decode::decode_raw(path) {
                 Ok(decoded) => return Ok(decoded),
                 Err(err) => {
