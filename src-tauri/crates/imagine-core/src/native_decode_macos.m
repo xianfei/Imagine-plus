@@ -1,9 +1,10 @@
 #import <CoreGraphics/CoreGraphics.h>
-#import <CoreImage/CIRAWFilter.h>
 #import <CoreImage/CoreImage.h>
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
+#include <dlfcn.h>
 #include <math.h>
+#import <objc/message.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -162,12 +163,25 @@ int imagine_decode_raw_macos(const char *path, ImagineMacRawDecodeResult *out) {
         NSURL *url = [NSURL fileURLWithPath:nsPath];
         CIImage *outputImage = nil;
 
-        if (@available(macOS 12.0, *)) {
-            CIRAWFilter *rawFilter = [CIRAWFilter filterWithImageURL:url];
+        // Use runtime lookup instead of @available(...) so Clang does not emit
+        // ___isPlatformVersionAtLeast (unavailable when Rust links with -nodefaultlibs)
+        // or weak-link macOS 12+/14+ symbols against a 10.15/11.0 deployment target.
+        Class rawFilterClass = NSClassFromString(@"CIRAWFilter");
+        SEL factorySel = @selector(filterWithImageURL:);
+        if (rawFilterClass != Nil && [rawFilterClass respondsToSelector:factorySel]) {
+            id rawFilter = ((id (*)(Class, SEL, NSURL *))objc_msgSend)(rawFilterClass, factorySel, url);
             if (rawFilter != nil) {
-                rawFilter.gamutMappingEnabled = YES;
-                rawFilter.extendedDynamicRangeAmount = 1.0f;
-                outputImage = rawFilter.outputImage;
+                SEL gamutSel = @selector(setGamutMappingEnabled:);
+                if ([rawFilter respondsToSelector:gamutSel]) {
+                    ((void (*)(id, SEL, BOOL))objc_msgSend)(rawFilter, gamutSel, YES);
+                }
+                SEL edrSel = @selector(setExtendedDynamicRangeAmount:);
+                if ([rawFilter respondsToSelector:edrSel]) {
+                    ((void (*)(id, SEL, float))objc_msgSend)(rawFilter, edrSel, 1.0f);
+                }
+                if ([rawFilter isKindOfClass:[CIFilter class]]) {
+                    outputImage = ((CIFilter *)rawFilter).outputImage;
+                }
             }
         }
 
@@ -177,9 +191,13 @@ int imagine_decode_raw_macos(const char *path, ImagineMacRawDecodeResult *out) {
             if (source != NULL) {
                 NSMutableDictionary *decodeOpts = [NSMutableDictionary dictionaryWithObject:@YES
                                                                                    forKey:(__bridge NSString *)kCGImageSourceShouldAllowFloat];
-                if (@available(macOS 14.0, *)) {
-                    decodeOpts[(__bridge NSString *)kCGImageSourceDecodeRequest] =
-                        (__bridge id)kCGImageSourceDecodeToHDR;
+                const CFStringRef *decodeRequestSym =
+                    (const CFStringRef *)dlsym(RTLD_DEFAULT, "kCGImageSourceDecodeRequest");
+                const CFStringRef *decodeToHDRSym =
+                    (const CFStringRef *)dlsym(RTLD_DEFAULT, "kCGImageSourceDecodeToHDR");
+                if (decodeRequestSym != NULL && *decodeRequestSym != NULL &&
+                    decodeToHDRSym != NULL && *decodeToHDRSym != NULL) {
+                    decodeOpts[(__bridge NSString *)(*decodeRequestSym)] = (__bridge id)(*decodeToHDRSym);
                 }
                 CGImageRef cg = CGImageSourceCreateImageAtIndex(
                     source,
