@@ -2303,6 +2303,7 @@ dependencies = [
 name = "imagine-core"
 version = "0.13.0"
 dependencies = [
+ "bytemuck",
  "cc",
  "fast_image_resize",
  "gif",
@@ -2320,6 +2321,7 @@ dependencies = [
  "mozjpeg",
  "png 0.18.1",
  "ravif",
+ "rayon",
  "rgb",
  "scopeguard",
  "serde",

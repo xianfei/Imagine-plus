@@ -60,7 +60,8 @@ pub fn embed(encoded: Vec<u8>, meta: &Meta) -> Vec<u8> {
         return encoded;
     }
 
-    match DynImage::from_bytes(Bytes::from(encoded.clone())) {
+    let bytes = Bytes::from(encoded);
+    match DynImage::from_bytes(bytes.clone()) {
         Ok(Some(mut img)) => {
             if meta.icc.is_some() {
                 img.set_icc_profile(meta.icc.clone());
@@ -73,9 +74,9 @@ pub fn embed(encoded: Vec<u8>, meta: &Meta) -> Vec<u8> {
             if img.encoder().write_to(&mut out).is_ok() {
                 out
             } else {
-                encoded
+                bytes.to_vec()
             }
         }
-        _ => encoded,
+        _ => bytes.to_vec(),
     }
 }

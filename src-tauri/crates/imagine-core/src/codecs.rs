@@ -34,21 +34,22 @@ pub fn resize(rgba: RgbaImage, new_width: u32, new_height: u32) -> Result<RgbaIm
 
 /// Flatten alpha over black, matching sharp's default flatten behavior.
 fn to_rgb_flat(rgba: &RgbaImage) -> Vec<u8> {
-    rgba.pixels()
-        .flat_map(|p| {
-            let [r, g, b, a] = p.0;
-            if a == 255 {
-                [r, g, b]
-            } else {
-                let a = a as u16;
-                [
-                    ((r as u16 * a) / 255) as u8,
-                    ((g as u16 * a) / 255) as u8,
-                    ((b as u16 * a) / 255) as u8,
-                ]
-            }
-        })
-        .collect()
+    let raw = rgba.as_raw();
+    let mut rgb = Vec::with_capacity((rgba.width() as usize) * (rgba.height() as usize) * 3);
+    for px in raw.chunks_exact(4) {
+        let [r, g, b, a] = [px[0], px[1], px[2], px[3]];
+        if a == 255 {
+            rgb.extend_from_slice(&[r, g, b]);
+        } else {
+            let a = u16::from(a);
+            rgb.extend_from_slice(&[
+                ((u16::from(r) * a) / 255) as u8,
+                ((u16::from(g) * a) / 255) as u8,
+                ((u16::from(b) * a) / 255) as u8,
+            ]);
+        }
+    }
+    rgb
 }
 
 /// MozJPEG encode — the same encoder sharp uses with `mozjpeg: true`

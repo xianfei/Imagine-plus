@@ -175,11 +175,7 @@ pub fn optimize(image_file: &ImageFile, options: &OptimizeOptions) -> Result<Ima
             options.resize.as_ref(),
         )?;
         if let Some(preview_path) = &pdf_source_preview {
-            let mut temp = tempfile::NamedTempFile::new_in(tmpdir()).map_err(|e| e.to_string())?;
-            image::DynamicImage::ImageRgba8(rgba.clone())
-                .write_to(temp.as_file_mut(), image::ImageFormat::Png)
-                .map_err(|e| e.to_string())?;
-            temp.persist(preview_path).map_err(|e| e.to_string())?;
+            color::write_rgba8_png_fast(&rgba, preview_path)?;
             dest.source_preview_url = Some(preview_path.to_string_lossy().into_owned());
         }
         let mut opts_no_resize = options.clone();

@@ -28,6 +28,8 @@ moxcms = { version = "0.8.1", features = ["in_place"] }
 imagequant = "4.4.1"
 heifer = { version = "1.3.0", default-features = false, features = ["encoder"] }
 hayro = "0.10.0"
+rayon = "1"
+bytemuck = "1"
 
 # rav1e's GNU-syntax aarch64 assembly (.S) cannot be assembled by MSVC cl.exe;
 # disable `asm` only on Windows ARM64 while keeping multi-threaded encoding.

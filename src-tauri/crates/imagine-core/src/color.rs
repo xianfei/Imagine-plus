@@ -2,6 +2,7 @@ use fast_image_resize as fir;
 use image::RgbaImage;
 use img_parts::Bytes;
 use moxcms::{ColorProfile, Layout, TransformOptions};
+use rayon::prelude::*;
 
 use crate::metadata::{Cicp, Meta};
 use crate::types::ResizeOptions;
@@ -112,13 +113,13 @@ pub fn resize_buffer(buf: PixelBuffer, resize: &ResizeOptions) -> Result<PixelBu
             data,
             source_bit_depth,
         } => {
-            let mut bytes = Vec::with_capacity(data.len() * 2);
-            for sample in data {
-                bytes.extend_from_slice(&sample.to_ne_bytes());
-            }
-            let src =
-                fir::images::Image::from_vec_u8(width, height, bytes, fir::PixelType::U16x4)
-                    .map_err(|e| e.to_string())?;
+            let src = fir::images::ImageRef::new(
+                width,
+                height,
+                bytemuck::cast_slice(&data),
+                fir::PixelType::U16x4,
+            )
+            .map_err(|e| e.to_string())?;
             let mut dst = fir::images::Image::new(new_width, new_height, fir::PixelType::U16x4);
             fir::Resizer::new()
                 .resize(
@@ -128,11 +129,9 @@ pub fn resize_buffer(buf: PixelBuffer, resize: &ResizeOptions) -> Result<PixelBu
                         .resize_alg(fir::ResizeAlg::Convolution(fir::FilterType::Lanczos3)),
                 )
                 .map_err(|e| e.to_string())?;
-            let out_bytes = dst.into_vec();
-            let out_u16: Vec<u16> = out_bytes
-                .chunks_exact(2)
-                .map(|c| u16::from_ne_bytes([c[0], c[1]]))
-                .collect();
+            let out_len = (new_width as usize) * (new_height as usize) * 4;
+            let mut out_u16 = vec![0u16; out_len];
+            bytemuck::cast_slice_mut(&mut out_u16).copy_from_slice(dst.buffer());
             Ok(PixelBuffer::Rgba16 {
                 width: new_width,
                 height: new_height,
@@ -210,8 +209,8 @@ pub fn convert_16bit_to_srgb8(
             Layout::Rgba,
             TransformOptions::default(),
         ) {
-            let mut converted = data.to_vec();
-            if transform.transform(&converted.clone(), &mut converted).is_ok() {
+            let mut converted = vec![0u16; data.len()];
+            if transform.transform(data, &mut converted).is_ok() {
                 return (dither_u16_to_u8(width, height, &converted), None);
             }
         }
@@ -238,24 +237,29 @@ fn tpdf_noise(x: u32, y: u32, c: u32) -> f32 {
 }
 
 fn dither_u16_to_u8(width: u32, height: u32, data: &[u16]) -> RgbaImage {
-    let mut out = Vec::with_capacity((width as usize) * (height as usize) * 4);
-    for y in 0..height {
-        let row_start = (y as usize) * (width as usize) * 4;
-        for x in 0..width {
-            let idx = row_start + (x as usize) * 4;
-            let r = (f32::from(data[idx]) * (255.0 / 65535.0) + tpdf_noise(x, y, 0))
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let g = (f32::from(data[idx + 1]) * (255.0 / 65535.0) + tpdf_noise(x, y, 1))
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let b = (f32::from(data[idx + 2]) * (255.0 / 65535.0) + tpdf_noise(x, y, 2))
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let a = ((u32::from(data[idx + 3]) * 255 + 32767) / 65535) as u8;
-            out.extend_from_slice(&[r, g, b, a]);
-        }
-    }
+    let row_len = (width as usize) * 4;
+    let mut out = vec![0u8; row_len * (height as usize)];
+    out.par_chunks_exact_mut(row_len)
+        .zip(data.par_chunks_exact(row_len))
+        .enumerate()
+        .for_each(|(y, (out_row, src_row))| {
+            let y_u32 = y as u32;
+            for x in 0..width {
+                let idx = (x as usize) * 4;
+                out_row[idx] = (f32::from(src_row[idx]) * (255.0 / 65535.0) + tpdf_noise(x, y_u32, 0))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                out_row[idx + 1] =
+                    (f32::from(src_row[idx + 1]) * (255.0 / 65535.0) + tpdf_noise(x, y_u32, 1))
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                out_row[idx + 2] =
+                    (f32::from(src_row[idx + 2]) * (255.0 / 65535.0) + tpdf_noise(x, y_u32, 2))
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                out_row[idx + 3] = ((u32::from(src_row[idx + 3]) * 255 + 32767) / 65535) as u8;
+            }
+        });
     RgbaImage::from_raw(width, height, out).expect("valid RGBA8 buffer")
 }
 
@@ -351,51 +355,57 @@ fn hdr_16bit_to_srgb8(width: u32, height: u32, data: &[u16], cicp: Cicp) -> Rgba
     // HLG nominal 1000-nit peak display: diffuse white (75% HLG) scales to ~1.0.
     const HLG_PEAK_SCALE: f32 = 1000.0 / 203.0;
 
-    let mut out = Vec::with_capacity((width as usize) * (height as usize) * 4);
-    for y in 0..height {
-        let row_start = (y as usize) * (width as usize) * 4;
-        for x in 0..width {
-            let idx = row_start + (x as usize) * 4;
-            let nr = f32::from(data[idx]) * (1.0 / 65535.0);
-            let ng = f32::from(data[idx + 1]) * (1.0 / 65535.0);
-            let nb = f32::from(data[idx + 2]) * (1.0 / 65535.0);
+    let row_len = (width as usize) * 4;
+    let is_pq = cicp.is_pq();
+    let cp = cicp.color_primaries;
+    let mut out = vec![0u8; row_len * (height as usize)];
 
-            let (lr, lg, lb) = if cicp.is_pq() {
-                (
-                    pq_eotf(nr) * PQ_SCALE,
-                    pq_eotf(ng) * PQ_SCALE,
-                    pq_eotf(nb) * PQ_SCALE,
-                )
-            } else {
-                // HLG inverse OETF + BT.2100 OOTF (gamma = 1.2 for 1000-nit display)
-                let sr = hlg_inverse_oetf(nr);
-                let sg = hlg_inverse_oetf(ng);
-                let sb = hlg_inverse_oetf(nb);
-                let ys = (0.2627 * sr + 0.6780 * sg + 0.0593 * sb).max(0.0);
-                let ootf = if ys > 0.0 {
-                    ys.powf(0.2) * HLG_PEAK_SCALE
+    out.par_chunks_exact_mut(row_len)
+        .zip(data.par_chunks_exact(row_len))
+        .enumerate()
+        .for_each(|(y, (out_row, src_row))| {
+            let y_u32 = y as u32;
+            for x in 0..width {
+                let idx = (x as usize) * 4;
+                let nr = f32::from(src_row[idx]) * (1.0 / 65535.0);
+                let ng = f32::from(src_row[idx + 1]) * (1.0 / 65535.0);
+                let nb = f32::from(src_row[idx + 2]) * (1.0 / 65535.0);
+
+                let (lr, lg, lb) = if is_pq {
+                    (
+                        pq_eotf(nr) * PQ_SCALE,
+                        pq_eotf(ng) * PQ_SCALE,
+                        pq_eotf(nb) * PQ_SCALE,
+                    )
                 } else {
-                    0.0
+                    // HLG inverse OETF + BT.2100 OOTF (gamma = 1.2 for 1000-nit display)
+                    let sr = hlg_inverse_oetf(nr);
+                    let sg = hlg_inverse_oetf(ng);
+                    let sb = hlg_inverse_oetf(nb);
+                    let ys = (0.2627 * sr + 0.6780 * sg + 0.0593 * sb).max(0.0);
+                    let ootf = if ys > 0.0 {
+                        ys.powf(0.2) * HLG_PEAK_SCALE
+                    } else {
+                        0.0
+                    };
+                    (sr * ootf, sg * ootf, sb * ootf)
                 };
-                (sr * ootf, sg * ootf, sb * ootf)
-            };
 
-            let srgb_lin = gamut_to_srgb(lr, lg, lb, cicp.color_primaries);
-            let mapped = tone_map_rgb(srgb_lin);
+                let srgb_lin = gamut_to_srgb(lr, lg, lb, cp);
+                let mapped = tone_map_rgb(srgb_lin);
 
-            let r = (srgb_oetf(mapped[0]) * 255.0 + tpdf_noise(x, y, 0))
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let g = (srgb_oetf(mapped[1]) * 255.0 + tpdf_noise(x, y, 1))
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let b = (srgb_oetf(mapped[2]) * 255.0 + tpdf_noise(x, y, 2))
-                .round()
-                .clamp(0.0, 255.0) as u8;
-            let a = ((u32::from(data[idx + 3]) * 255 + 32767) / 65535) as u8;
-            out.extend_from_slice(&[r, g, b, a]);
-        }
-    }
+                out_row[idx] = (srgb_oetf(mapped[0]) * 255.0 + tpdf_noise(x, y_u32, 0))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                out_row[idx + 1] = (srgb_oetf(mapped[1]) * 255.0 + tpdf_noise(x, y_u32, 1))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                out_row[idx + 2] = (srgb_oetf(mapped[2]) * 255.0 + tpdf_noise(x, y_u32, 2))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                out_row[idx + 3] = ((u32::from(src_row[idx + 3]) * 255 + 32767) / 65535) as u8;
+            }
+        });
     RgbaImage::from_raw(width, height, out).expect("valid RGBA8 buffer")
 }
 
@@ -530,46 +540,57 @@ pub fn linear_bt2020_f16_to_rgba16(
         return Err("RAW RGBA16F buffer length mismatch".into());
     }
 
-    let mut peak = 0.0f32;
-    for px in rgba_f16.chunks_exact(4) {
-        let a = f16_to_f32(px[3]);
-        let inv_a = if a.is_finite() && a > 1e-5 && a < 1.0 {
-            1.0 / a
-        } else {
-            1.0
-        };
-        for &c in &px[..3] {
-            let v = f16_to_f32(c) * inv_a;
-            if v.is_finite() && v > peak {
-                peak = v;
+    let peak = rgba_f16
+        .par_chunks(4 * 4096)
+        .map(|chunk| {
+            let mut local_peak = 0.0f32;
+            for px in chunk.chunks_exact(4) {
+                let a = f16_to_f32(px[3]);
+                let inv_a = if a.is_finite() && a > 1e-5 && a < 1.0 {
+                    1.0 / a
+                } else {
+                    1.0
+                };
+                for &c in &px[..3] {
+                    let v = f16_to_f32(c) * inv_a;
+                    if v.is_finite() && v > local_peak {
+                        local_peak = v;
+                    }
+                }
             }
-        }
-    }
+            local_peak
+        })
+        .reduce(|| 0.0f32, f32::max);
 
-    let mut data = Vec::with_capacity(expected);
+    let row_u16 = (width as usize) * 4;
+    let mut data = vec![0u16; expected];
     if peak > 1.03 {
         // BT.2408 SDR reference diffuse white = 203 nits; PQ full scale = 10,000 nits.
         const SCALE: f32 = 203.0 / 10_000.0;
-        for px in rgba_f16.chunks_exact(4) {
-            let a_raw = f16_to_f32(px[3]);
-            let a = if a_raw.is_finite() {
-                a_raw.clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let inv_a = if a > 1e-5 && a < 1.0 { 1.0 / a } else { 1.0 };
-            for &c in &px[..3] {
-                let v = f16_to_f32(c);
-                let lin = if v.is_finite() {
-                    (v * inv_a).max(0.0)
-                } else {
-                    0.0
-                };
-                let pq = pq_oetf(lin * SCALE);
-                data.push((pq * 65535.0).round().clamp(0.0, 65535.0) as u16);
-            }
-            data.push((a * 65535.0).round().clamp(0.0, 65535.0) as u16);
-        }
+        data.par_chunks_exact_mut(row_u16)
+            .zip(rgba_f16.par_chunks_exact(row_u16))
+            .for_each(|(dst_row, src_row)| {
+                for (dst, src) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+                    let a_raw = f16_to_f32(src[3]);
+                    let a = if a_raw.is_finite() {
+                        a_raw.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let inv_a = if a > 1e-5 && a < 1.0 { 1.0 / a } else { 1.0 };
+                    for i in 0..3 {
+                        let v = f16_to_f32(src[i]);
+                        let lin = if v.is_finite() {
+                            (v * inv_a).max(0.0)
+                        } else {
+                            0.0
+                        };
+                        let pq = pq_oetf(lin * SCALE);
+                        dst[i] = (pq * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                    }
+                    dst[3] = (a * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                }
+            });
         let cicp = Cicp {
             color_primaries: 9,
             transfer_characteristics: 16,
@@ -587,31 +608,35 @@ pub fn linear_bt2020_f16_to_rgba16(
             None,
         ))
     } else {
-        for px in rgba_f16.chunks_exact(4) {
-            let a_raw = f16_to_f32(px[3]);
-            let a = if a_raw.is_finite() {
-                a_raw.clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
-            let inv_a = if a > 1e-5 && a < 1.0 { 1.0 / a } else { 1.0 };
-            let r_raw = f16_to_f32(px[0]);
-            let g_raw = f16_to_f32(px[1]);
-            let b_raw = f16_to_f32(px[2]);
-            let r = if r_raw.is_finite() { (r_raw * inv_a).max(0.0) } else { 0.0 };
-            let g = if g_raw.is_finite() { (g_raw * inv_a).max(0.0) } else { 0.0 };
-            let b = if b_raw.is_finite() { (b_raw * inv_a).max(0.0) } else { 0.0 };
+        data.par_chunks_exact_mut(row_u16)
+            .zip(rgba_f16.par_chunks_exact(row_u16))
+            .for_each(|(dst_row, src_row)| {
+                for (dst, src) in dst_row.chunks_exact_mut(4).zip(src_row.chunks_exact(4)) {
+                    let a_raw = f16_to_f32(src[3]);
+                    let a = if a_raw.is_finite() {
+                        a_raw.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    };
+                    let inv_a = if a > 1e-5 && a < 1.0 { 1.0 / a } else { 1.0 };
+                    let r_raw = f16_to_f32(src[0]);
+                    let g_raw = f16_to_f32(src[1]);
+                    let b_raw = f16_to_f32(src[2]);
+                    let r = if r_raw.is_finite() { (r_raw * inv_a).max(0.0) } else { 0.0 };
+                    let g = if g_raw.is_finite() { (g_raw * inv_a).max(0.0) } else { 0.0 };
+                    let b = if b_raw.is_finite() { (b_raw * inv_a).max(0.0) } else { 0.0 };
 
-            // Linear BT.2020 (D65) -> linear Display P3 (D65)
-            let pr = 1.343_578_3 * r - 0.282_179_7 * g - 0.061_398_6 * b;
-            let pg = -0.065_297_5 * r + 1.075_787_9 * g - 0.010_490_5 * b;
-            let pb = 0.002_821_8 * r - 0.019_598_5 * g + 1.016_776_7 * b;
+                    // Linear BT.2020 (D65) -> linear Display P3 (D65)
+                    let pr = 1.343_578_3 * r - 0.282_179_7 * g - 0.061_398_6 * b;
+                    let pg = -0.065_297_5 * r + 1.075_787_9 * g - 0.010_490_5 * b;
+                    let pb = 0.002_821_8 * r - 0.019_598_5 * g + 1.016_776_7 * b;
 
-            data.push((srgb_oetf(pr) * 65535.0).round().clamp(0.0, 65535.0) as u16);
-            data.push((srgb_oetf(pg) * 65535.0).round().clamp(0.0, 65535.0) as u16);
-            data.push((srgb_oetf(pb) * 65535.0).round().clamp(0.0, 65535.0) as u16);
-            data.push((a * 65535.0).round().clamp(0.0, 65535.0) as u16);
-        }
+                    dst[0] = (srgb_oetf(pr) * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                    dst[1] = (srgb_oetf(pg) * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                    dst[2] = (srgb_oetf(pb) * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                    dst[3] = (a * 65535.0).round().clamp(0.0, 65535.0) as u16;
+                }
+            });
         let cicp = Cicp {
             color_primaries: 12,
             transfer_characteristics: 13,
@@ -635,8 +660,9 @@ pub fn linear_bt2020_f16_to_rgba16(
     }
 }
 
-/// Write a 16-bit RGBA PNG atomically, embedding `cICP` (with PNG-required RGB
-/// matrix `0`) and optional `eXIf` chunks.
+/// Write a 16-bit PNG atomically, streaming row-by-row and choosing RGB16 when
+/// fully opaque (25% smaller & faster for camera RAW). Embeds `cICP` (with
+/// PNG-required RGB matrix `0`) and optional `eXIf` chunks.
 pub fn write_rgba16_png(
     width: u32,
     height: u32,
@@ -654,12 +680,17 @@ pub fn write_rgba16_png(
         return Err("PNG RGBA16 buffer length mismatch".into());
     }
 
+    let opaque = data.par_chunks_exact(4).all(|px| px[3] == 65535);
     let temp = tempfile::NamedTempFile::new_in(crate::files::tmpdir())
         .map_err(|e| e.to_string())?;
     {
         let mut writer = BufWriter::new(temp.as_file());
         let mut encoder = png::Encoder::new(&mut writer, width, height);
-        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_color(if opaque {
+            png::ColorType::Rgb
+        } else {
+            png::ColorType::Rgba
+        });
         encoder.set_depth(png::BitDepth::Sixteen);
         encoder.set_compression(png::Compression::Fast);
         encoder.set_filter(png::Filter::Sub);
@@ -683,14 +714,82 @@ pub fn write_rgba16_png(
                 .write_chunk(png::chunk::eXIf, exif)
                 .map_err(|e| e.to_string())?;
         }
-        let mut be_bytes = Vec::with_capacity(data.len() * 2);
-        for &sample in data {
-            be_bytes.extend_from_slice(&sample.to_be_bytes());
+
+        let src_row_u16 = (width as usize) * 4;
+        let channels = if opaque { 3 } else { 4 };
+        let mut row_buf = vec![0u8; (width as usize) * channels * 2];
+        {
+            let mut stream = png_writer.stream_writer().map_err(|e| e.to_string())?;
+            for src_row in data.chunks_exact(src_row_u16) {
+                let mut di = 0usize;
+                if opaque {
+                    for px in src_row.chunks_exact(4) {
+                        row_buf[di..di + 2].copy_from_slice(&px[0].to_be_bytes());
+                        row_buf[di + 2..di + 4].copy_from_slice(&px[1].to_be_bytes());
+                        row_buf[di + 4..di + 6].copy_from_slice(&px[2].to_be_bytes());
+                        di += 6;
+                    }
+                } else {
+                    for &sample in src_row {
+                        row_buf[di..di + 2].copy_from_slice(&sample.to_be_bytes());
+                        di += 2;
+                    }
+                }
+                stream.write_all(&row_buf).map_err(|e| e.to_string())?;
+            }
+            stream.finish().map_err(|e| e.to_string())?;
         }
-        png_writer
-            .write_image_data(&be_bytes)
-            .map_err(|e| e.to_string())?;
         png_writer.finish().map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+    }
+    temp.persist(path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Write an 8-bit preview PNG atomically with fast compression and zero full-image clone.
+/// Uses RGB8 when fully opaque.
+pub fn write_rgba8_png_fast(rgba: &RgbaImage, path: &std::path::Path) -> Result<(), String> {
+    use std::io::{BufWriter, Write};
+
+    let (width, height) = rgba.dimensions();
+    let raw = rgba.as_raw();
+    let opaque = raw.par_chunks_exact(4).all(|px| px[3] == 255);
+    let temp = tempfile::NamedTempFile::new_in(crate::files::tmpdir())
+        .map_err(|e| e.to_string())?;
+    {
+        let mut writer = BufWriter::new(temp.as_file());
+        let mut encoder = png::Encoder::new(&mut writer, width, height);
+        encoder.set_color(if opaque {
+            png::ColorType::Rgb
+        } else {
+            png::ColorType::Rgba
+        });
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(png::Compression::Fast);
+        encoder.set_filter(png::Filter::Sub);
+        let mut png_writer = encoder.write_header().map_err(|e| e.to_string())?;
+        if opaque {
+            let row_len = (width as usize) * 4;
+            let mut row_buf = vec![0u8; (width as usize) * 3];
+            {
+                let mut stream = png_writer.stream_writer().map_err(|e| e.to_string())?;
+                for src_row in raw.chunks_exact(row_len) {
+                    for (dst, src) in row_buf.chunks_exact_mut(3).zip(src_row.chunks_exact(4)) {
+                        dst[0] = src[0];
+                        dst[1] = src[1];
+                        dst[2] = src[2];
+                    }
+                    stream.write_all(&row_buf).map_err(|e| e.to_string())?;
+                }
+                stream.finish().map_err(|e| e.to_string())?;
+            }
+            png_writer.finish().map_err(|e| e.to_string())?;
+        } else {
+            png_writer
+                .write_image_data(raw)
+                .map_err(|e| e.to_string())?;
+            png_writer.finish().map_err(|e| e.to_string())?;
+        }
         writer.flush().map_err(|e| e.to_string())?;
     }
     temp.persist(path).map_err(|e| e.to_string())?;
