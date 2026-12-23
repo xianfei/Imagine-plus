@@ -143,6 +143,8 @@ struct CompareSheetView: View {
                     url: beforeURL,
                     paused: task.previewPaused,
                     maxPixelDimension: 4096,
+                    hdrEnabled: store.preferences.hdrPreview,
+                    dynamicRange: .high,
                     highPriority: true,
                     contentMode: .fit,
                     onLoadedSize: handleImageLoaded
@@ -154,6 +156,8 @@ struct CompareSheetView: View {
                     url: afterURL,
                     paused: task.previewPaused,
                     maxPixelDimension: 4096,
+                    hdrEnabled: store.preferences.hdrPreview,
+                    dynamicRange: .high,
                     highPriority: true,
                     contentMode: .fit,
                     onLoadedSize: handleImageLoaded
@@ -167,25 +171,26 @@ struct CompareSheetView: View {
                         url: afterURL,
                         paused: task.previewPaused,
                         maxPixelDimension: 4096,
+                        hdrEnabled: store.preferences.hdrPreview,
+                        dynamicRange: .high,
                         highPriority: true,
                         contentMode: .fit,
                         onLoadedSize: handleImageLoaded
                     )
                     .frame(width: displayWidth, height: displayHeight)
 
-                    // Left side: Original (clipped to splitRatio)
+                    // Left side: Original (vector clip avoids 8-bit SDR mask rasterization)
                     NativeImageView(
                         url: beforeURL,
                         paused: task.previewPaused,
                         maxPixelDimension: 4096,
+                        hdrEnabled: store.preferences.hdrPreview,
+                        dynamicRange: .high,
                         highPriority: true,
                         contentMode: .fit
                     )
                     .frame(width: displayWidth, height: displayHeight)
-                    .mask(alignment: .leading) {
-                        Rectangle()
-                            .frame(width: displayWidth * splitRatio)
-                    }
+                    .clipShape(HorizontalSplitClip(ratio: splitRatio))
 
                     // Draggable divider line + Liquid Glass thumb (shown once image dimensions are ready)
                     if imagePixelSize.width > 0 {
@@ -287,8 +292,21 @@ struct CompareSheetView: View {
 
                 Spacer()
 
-                // Animation toggle + Zoom controls
+                // HDR toggle + Animation toggle + Zoom controls
                 HStack(spacing: 6) {
+                    Button {
+                        store.preferences.hdrPreview.toggle()
+                    } label: {
+                        Text("HDR")
+                            .font(.system(size: 11, weight: .bold, design: .rounded))
+                            .foregroundStyle(store.preferences.hdrPreview ? Color.orange : Color.secondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.plain)
+                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .help(l10n.hdrPreviewLabel)
+
                     if task.displayImage.isAnimated {
                         Button {
                             store.togglePreviewPaused(for: task.id)
@@ -578,5 +596,13 @@ struct CompareSheetView: View {
             }
             return nil
         }
+    }
+}
+
+private struct HorizontalSplitClip: Shape {
+    let ratio: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: rect.minY, width: rect.width * ratio, height: rect.height))
     }
 }

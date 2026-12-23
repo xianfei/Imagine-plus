@@ -53,6 +53,8 @@ export default {
   keep_metadata: 'Keep metadata (EXIF / ICC)',
   progressive_enc: 'Progressive JPEG / interlaced PNG',
   keep_10bit: 'Preserve 10-bit output for high bit-depth sources (AVIF / HEIC)',
+  hdr_preview: 'Enable HDR preview',
+  hdr_preview_toggle: 'Toggle HDR preview',
   check_update: 'Check for updates at launch',
   language: 'Language',
   language_auto: 'Auto (system)',

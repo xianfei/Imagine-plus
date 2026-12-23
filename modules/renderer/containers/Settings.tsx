@@ -366,6 +366,17 @@ function Settings(props: IProps & IDispatchProps) {
             </label>
           </div>
           <div className="settings-row">
+            <label htmlFor="hdr-preview">
+              <input
+                id="hdr-preview"
+                type="checkbox"
+                checked={preferences.hdrPreview ?? true}
+                onChange={(e) => onPreferencesChange({ hdrPreview: e.target.checked })}
+              />
+              <span>{__('hdr_preview')}</span>
+            </label>
+          </div>
+          <div className="settings-row">
             <label>
               <input
                 type="checkbox"

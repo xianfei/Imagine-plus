@@ -6,7 +6,7 @@ import SwiftUI
 /// (including native HEIC/AVIF/WebP/PNG/JPEG/BMP with EXIF orientation applied)
 /// AND animated GIF/APNG/WebP/AVIF.
 struct DecodedImageSequence: @unchecked Sendable {
-    let frames: [NSImage]
+    let frames: [CGImage]
     let durations: [TimeInterval]
     let pixelSize: CGSize
 
@@ -14,7 +14,7 @@ struct DecodedImageSequence: @unchecked Sendable {
         frames.count > 1
     }
 
-    static func load(url: URL, maxPixelDimension: Int? = nil) -> DecodedImageSequence? {
+    static func load(url: URL, maxPixelDimension: Int? = nil, hdrEnabled: Bool = false) -> DecodedImageSequence? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
             return nil
         }
@@ -34,6 +34,8 @@ struct DecodedImageSequence: @unchecked Sendable {
             }
         }
 
+        let decodeRequest: CFString = hdrEnabled ? kCGImageSourceDecodeToHDR : kCGImageSourceDecodeToSDR
+
         // Fast path for single-frame images: always apply EXIF transform via thumbnail API
         // (and downsample smoothly if maxPixelDimension is specified)
         if count == 1 {
@@ -45,23 +47,31 @@ struct DecodedImageSequence: @unchecked Sendable {
                 return naturalMax > 0 ? min(naturalMax, 4096) : 4096
             }()
 
-            let opts: [CFString: Any] = [
+            var opts: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceThumbnailMaxPixelSize: targetMax,
                 kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceDecodeRequest: decodeRequest,
             ]
+            var fallbackOpts: [CFString: Any] = [
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceDecodeRequest: decodeRequest,
+            ]
+            if hdrEnabled {
+                opts[kCGImageSourceShouldAllowFloat] = true
+                fallbackOpts[kCGImageSourceShouldAllowFloat] = true
+            }
             let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, opts as CFDictionary)
-                ?? CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary)
+                ?? CGImageSourceCreateImageAtIndex(source, 0, fallbackOpts as CFDictionary)
             guard let cgImage else { return nil }
             let size = pixelSize.width > 0 ? pixelSize : CGSize(width: cgImage.width, height: cgImage.height)
-            let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height))
-            return DecodedImageSequence(frames: [nsImage], durations: [0], pixelSize: size)
+            return DecodedImageSequence(frames: [cgImage], durations: [0], pixelSize: size)
         }
 
         // Animated sequence: decode frames + per-frame delays
         let frameLimit = min(count, 240)
-        var frames: [NSImage] = []
+        var frames: [CGImage] = []
         var durations: [TimeInterval] = []
         frames.reserveCapacity(frameLimit)
         durations.reserveCapacity(frameLimit)
@@ -69,23 +79,33 @@ struct DecodedImageSequence: @unchecked Sendable {
         for index in 0..<frameLimit {
             let cgImage: CGImage?
             if let maxDim = maxPixelDimension {
-                let opts: [CFString: Any] = [
+                var opts: [CFString: Any] = [
                     kCGImageSourceCreateThumbnailFromImageAlways: true,
                     kCGImageSourceCreateThumbnailWithTransform: true,
                     kCGImageSourceThumbnailMaxPixelSize: maxDim,
+                    kCGImageSourceDecodeRequest: decodeRequest,
                 ]
+                if hdrEnabled {
+                    opts[kCGImageSourceShouldAllowFloat] = true
+                }
                 cgImage = CGImageSourceCreateThumbnailAtIndex(source, index, opts as CFDictionary)
             } else {
-                cgImage = CGImageSourceCreateImageAtIndex(source, index, nil)
+                var opts: [CFString: Any] = [
+                    kCGImageSourceDecodeRequest: decodeRequest,
+                ]
+                if hdrEnabled {
+                    opts[kCGImageSourceShouldAllowFloat] = true
+                }
+                cgImage = CGImageSourceCreateImageAtIndex(source, index, opts as CFDictionary)
             }
             guard let cgImage else { continue }
-            frames.append(NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)))
+            frames.append(cgImage)
             durations.append(frameDuration(source: source, index: index))
         }
 
         guard !frames.isEmpty else { return nil }
         if pixelSize == .zero, let first = frames.first {
-            pixelSize = first.size
+            pixelSize = CGSize(width: first.width, height: first.height)
         }
         return DecodedImageSequence(frames: frames, durations: durations, pixelSize: pixelSize)
     }
@@ -132,15 +152,32 @@ private enum ImageDecodeExecutor {
         attributes: .concurrent
     )
 
-    static func decode(url: URL, maxPixelDimension: Int?, highPriority: Bool) async -> DecodedImageSequence? {
+    static func decode(
+        url: URL,
+        maxPixelDimension: Int?,
+        hdrEnabled: Bool,
+        highPriority: Bool
+    ) async -> DecodedImageSequence? {
         await withCheckedContinuation { continuation in
             if highPriority {
                 viewerQueue.async {
-                    continuation.resume(returning: DecodedImageSequence.load(url: url, maxPixelDimension: maxPixelDimension))
+                    continuation.resume(
+                        returning: DecodedImageSequence.load(
+                            url: url,
+                            maxPixelDimension: maxPixelDimension,
+                            hdrEnabled: hdrEnabled
+                        )
+                    )
                 }
             } else {
                 thumbnailQueue.addOperation {
-                    continuation.resume(returning: DecodedImageSequence.load(url: url, maxPixelDimension: maxPixelDimension))
+                    continuation.resume(
+                        returning: DecodedImageSequence.load(
+                            url: url,
+                            maxPixelDimension: maxPixelDimension,
+                            hdrEnabled: hdrEnabled
+                        )
+                    )
                 }
             }
         }
@@ -166,21 +203,22 @@ final class ImageSequenceCache: @unchecked Sendable {
         }
     }
 
-    private func key(url: URL, maxPixelDimension: Int?) -> NSString {
-        "\(url.path)#\(maxPixelDimension ?? 0)" as NSString
+    private func key(url: URL, maxPixelDimension: Int?, hdrEnabled: Bool) -> NSString {
+        "\(url.path)#\(maxPixelDimension ?? 0)#\(hdrEnabled ? "hdr" : "sdr")" as NSString
     }
 
-    func get(url: URL, maxPixelDimension: Int?) -> DecodedImageSequence? {
-        cache.object(forKey: key(url: url, maxPixelDimension: maxPixelDimension))?.sequence
+    func get(url: URL, maxPixelDimension: Int?, hdrEnabled: Bool) -> DecodedImageSequence? {
+        cache.object(forKey: key(url: url, maxPixelDimension: maxPixelDimension, hdrEnabled: hdrEnabled))?.sequence
     }
 
-    func set(_ sequence: DecodedImageSequence, url: URL, maxPixelDimension: Int?) {
+    func set(_ sequence: DecodedImageSequence, url: URL, maxPixelDimension: Int?, hdrEnabled: Bool) {
+        let bytesPerPixel = hdrEnabled ? 8 : 4
         let approxBytes = sequence.frames.reduce(0) { acc, img in
-            acc + Int(img.size.width * img.size.height * 4)
+            acc + img.width * img.height * bytesPerPixel
         }
         cache.setObject(
             Box(sequence),
-            forKey: key(url: url, maxPixelDimension: maxPixelDimension),
+            forKey: key(url: url, maxPixelDimension: maxPixelDimension, hdrEnabled: hdrEnabled),
             cost: max(approxBytes, 1024)
         )
     }
@@ -192,23 +230,33 @@ struct NativeImageView: View {
     let url: URL
     var paused: Bool = false
     var maxPixelDimension: Int? = nil
+    var hdrEnabled: Bool = false
+    var dynamicRange: Image.DynamicRange = .high
     var highPriority: Bool = false
     var contentMode: ContentMode = .fit
     var onLoadedSize: ((CGSize) -> Void)? = nil
 
     @State private var sequence: DecodedImageSequence?
-    @State private var loadedURL: URL?
+    @State private var loadedKey: LoadKey?
     @State private var loadFailed: Bool = false
     @State private var frameIndex: Int = 0
 
+    private var currentKey: LoadKey {
+        LoadKey(url: url, hdrEnabled: hdrEnabled)
+    }
+
     private var resolvedSequence: DecodedImageSequence? {
-        if loadedURL == url, let sequence {
+        if loadedKey == currentKey, let sequence {
             return sequence
         }
-        if let cached = ImageSequenceCache.shared.get(url: url, maxPixelDimension: maxPixelDimension) {
+        if let cached = ImageSequenceCache.shared.get(
+            url: url,
+            maxPixelDimension: maxPixelDimension,
+            hdrEnabled: hdrEnabled
+        ) {
             return cached
         }
-        // Keep previous frame visible while re-encoding same viewer slot (avoids flicker)
+        // Keep previous frame visible while re-encoding or toggling HDR (avoids flicker)
         return sequence
     }
 
@@ -216,10 +264,11 @@ struct NativeImageView: View {
         Group {
             if let seq = resolvedSequence, !seq.frames.isEmpty {
                 let safeIndex = paused ? 0 : (frameIndex % seq.frames.count)
-                Image(nsImage: seq.frames[safeIndex])
+                Image(decorative: seq.frames[safeIndex], scale: 1.0)
                     .resizable()
                     .interpolation(.high)
                     .aspectRatio(contentMode: contentMode)
+                    .allowedDynamicRange(hdrEnabled ? dynamicRange : .standard)
             } else if loadFailed {
                 Image(systemName: "photo.badge.exclamationmark")
                     .font(.system(size: 24))
@@ -231,32 +280,42 @@ struct NativeImageView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .task(id: url) {
+        .task(id: currentKey) {
             frameIndex = 0
             loadFailed = false
 
-            if let cached = ImageSequenceCache.shared.get(url: url, maxPixelDimension: maxPixelDimension) {
+            let key = currentKey
+            if let cached = ImageSequenceCache.shared.get(
+                url: key.url,
+                maxPixelDimension: maxPixelDimension,
+                hdrEnabled: key.hdrEnabled
+            ) {
                 sequence = cached
-                loadedURL = url
+                loadedKey = key
                 onLoadedSize?(cached.pixelSize)
                 return
             }
 
-            let targetURL = url
             let maxDim = maxPixelDimension
             let loaded = await ImageDecodeExecutor.decode(
-                url: targetURL,
+                url: key.url,
                 maxPixelDimension: maxDim,
+                hdrEnabled: key.hdrEnabled,
                 highPriority: highPriority
             )
             guard !Task.isCancelled else { return }
 
             if let loaded {
                 if !highPriority {
-                    ImageSequenceCache.shared.set(loaded, url: targetURL, maxPixelDimension: maxDim)
+                    ImageSequenceCache.shared.set(
+                        loaded,
+                        url: key.url,
+                        maxPixelDimension: maxDim,
+                        hdrEnabled: key.hdrEnabled
+                    )
                 }
                 sequence = loaded
-                loadedURL = targetURL
+                loadedKey = key
                 onLoadedSize?(loaded.pixelSize)
             } else {
                 loadFailed = true
@@ -272,6 +331,11 @@ struct NativeImageView: View {
                 frameIndex = (current + 1) % seq.frames.count
             }
         }
+    }
+
+    private struct LoadKey: Equatable {
+        let url: URL
+        let hdrEnabled: Bool
     }
 
     private struct PlaybackKey: Equatable {

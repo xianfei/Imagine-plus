@@ -1,5 +1,6 @@
 import React, { PureComponent } from 'react'
 import { connect } from 'react-redux'
+import classnames from 'classnames'
 import ImageOptions from '../components/ImageOptions'
 import ImageViewer from '../components/ImageViewer'
 import Modal from '../components/Modal'
@@ -24,12 +25,14 @@ import './Alone.less'
 
 interface IAloneProps {
   task?: ITaskItem
+  hdrPreview: boolean
 }
 
 interface IAloneDispatchProps {
   onClose(): void
   onOptionsChange(id: string, options: IOptimizeOptions): void
   onExportChange(id: string, ext: SupportedExt, firstFrameOnly?: boolean): void
+  onToggleHdrPreview(enabled: boolean): void
 }
 
 const enum ImageStage {
@@ -104,7 +107,7 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
 
   renderControllers() {
     const { imageStage } = this.state
-    const { task } = this.props
+    const { task, hdrPreview, onToggleHdrPreview } = this.props
     if (!task) return null
     const {
       image, options, status,
@@ -116,6 +119,15 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
         { status === TaskStatus.PROCESSING || status === TaskStatus.PENDING
           ? <Icon className="-spin" name="color" />
           : null}
+        <button
+          type="button"
+          className={classnames('paper hdr-toggle', { '-active': hdrPreview })}
+          title={__('hdr_preview_toggle')}
+          aria-pressed={hdrPreview}
+          onClick={() => onToggleHdrPreview(!hdrPreview)}
+        >
+          HDR
+        </button>
         <SizeReduce task={task} />
         <div className="paper alone-options">
           <TargetTypeSelect
@@ -178,6 +190,7 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
 
 export default connect<IAloneProps, IAloneDispatchProps, Record<string, never>, IState>((state) => ({
   task: getActiveTask(state),
+  hdrPreview: state.globals.outputPreferences.hdrPreview ?? true,
 }), (dispatch) => ({
   onClose() {
     dispatch(actions.taskDetail(null))
@@ -187,5 +200,8 @@ export default connect<IAloneProps, IAloneDispatchProps, Record<string, never>, 
   },
   onExportChange(id: string, ext: SupportedExt, firstFrameOnly?: boolean) {
     dispatch(actions.taskUpdateExport(id, ext, firstFrameOnly))
+  },
+  onToggleHdrPreview(enabled: boolean) {
+    dispatch(actions.outputPreferences({ hdrPreview: enabled }))
   },
 }))(Alone)

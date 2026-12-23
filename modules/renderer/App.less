@@ -30,3 +30,20 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+
+html[data-hdr-preview='off'] {
+  .task-view .image-view img,
+  .backdrop .image-wrapper img {
+    dynamic-range-limit: standard;
+  }
+}
+
+html[data-hdr-preview='on'] {
+  .task-view .image-view img {
+    dynamic-range-limit: constrained;
+  }
+
+  .backdrop .image-wrapper img {
+    dynamic-range-limit: no-limit;
+  }
+}

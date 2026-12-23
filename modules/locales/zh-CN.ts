@@ -53,6 +53,8 @@ export default {
   keep_metadata: '保留元数据（EXIF / ICC）',
   progressive_enc: '渐进式 JPEG / 交错 PNG',
   keep_10bit: '高位深源图保留 10-bit 输出（AVIF / HEIC）',
+  hdr_preview: '启用软件内 HDR 预览',
+  hdr_preview_toggle: '切换 HDR 预览',
   check_update: '启动时检查更新',
   language: '语言',
   language_auto: '跟随系统',

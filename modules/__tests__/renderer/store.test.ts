@@ -518,3 +518,12 @@ test('PDF tasks inherit pdfDpi and pdfWhiteBg preferences and update on optionsA
     pdfWhiteBg: false,
   })
 })
+
+test('hdrPreview defaults to true and updates via outputPreferences', () => {
+  const store = createStore()
+  expect(store.getState().globals.outputPreferences.hdrPreview).toBe(true)
+  store.dispatch(actions.outputPreferences({ hdrPreview: false }))
+  expect(store.getState().globals.outputPreferences.hdrPreview).toBe(false)
+  store.dispatch(actions.outputPreferences({ hdrPreview: true }))
+  expect(store.getState().globals.outputPreferences.hdrPreview).toBe(true)
+})

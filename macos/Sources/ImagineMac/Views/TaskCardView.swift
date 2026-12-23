@@ -139,6 +139,8 @@ struct TaskCardView: View {
                 url: previewURL,
                 paused: task.previewPaused,
                 maxPixelDimension: 640,
+                hdrEnabled: store.preferences.hdrPreview,
+                dynamicRange: .constrainedHigh,
                 contentMode: .fit
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)

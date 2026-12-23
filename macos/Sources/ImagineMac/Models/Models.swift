@@ -107,7 +107,11 @@ struct ImageFile: Codable, Equatable, Sendable {
     let sourcePath: String?
 
     var displayFileURL: URL {
-        URL(fileURLWithPath: previewUrl ?? url)
+        // macOS ImageIO decodes HEIC/HEIF natively with full 10-bit/HDR/GainMap support.
+        if ext == .heic {
+            return URL(fileURLWithPath: url)
+        }
+        return URL(fileURLWithPath: previewUrl ?? url)
     }
 
     var rawFileURL: URL {
@@ -245,6 +249,7 @@ struct AppPreferences: Codable, Equatable, Sendable {
     var keepMetadata: Bool = true
     var progressive: Bool = true
     var keep10bit: Bool = true
+    var hdrPreview: Bool = true
     var showOutputTotal: Bool = true
     var checkUpdates: Bool = true
     var matrixEnabled: Bool = false
@@ -271,6 +276,7 @@ struct AppPreferences: Codable, Equatable, Sendable {
         keepMetadata = try c.decodeIfPresent(Bool.self, forKey: .keepMetadata) ?? true
         progressive = try c.decodeIfPresent(Bool.self, forKey: .progressive) ?? true
         keep10bit = try c.decodeIfPresent(Bool.self, forKey: .keep10bit) ?? true
+        hdrPreview = try c.decodeIfPresent(Bool.self, forKey: .hdrPreview) ?? true
         showOutputTotal = try c.decodeIfPresent(Bool.self, forKey: .showOutputTotal) ?? true
         checkUpdates = try c.decodeIfPresent(Bool.self, forKey: .checkUpdates) ?? true
         matrixEnabled = try c.decodeIfPresent(Bool.self, forKey: .matrixEnabled) ?? false

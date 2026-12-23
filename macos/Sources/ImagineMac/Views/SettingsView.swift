@@ -69,6 +69,8 @@ private struct GeneralSettingsTab: View {
                         store.reoptimizeAllForGlobalSettings()
                     }
 
+                Toggle(l10n.hdrPreviewLabel, isOn: $store.preferences.hdrPreview)
+
                 Toggle(l10n.showSummaryLabel, isOn: $store.preferences.showOutputTotal)
 
                 Toggle(l10n.checkUpdatesOnLaunch, isOn: $store.preferences.checkUpdates)

@@ -334,6 +334,7 @@ export default handleActions<IState, any>({
       showOutputTotal: false,
       pdfDpi: 150,
       pdfWhiteBg: true,
+      hdrPreview: true,
       ...storage.getSettings().outputPreferences,
     },
     defaultOptions: {

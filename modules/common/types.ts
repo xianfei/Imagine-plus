@@ -173,6 +173,7 @@ export interface IOutputPreferences {
   showOutputTotal: boolean
   pdfDpi?: number
   pdfWhiteBg?: boolean
+  hdrPreview?: boolean
 }
 
 export interface IGlobals {
