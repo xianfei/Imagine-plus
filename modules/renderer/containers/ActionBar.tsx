@@ -116,7 +116,7 @@ function ActionBar({
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
       const target = event.target as HTMLElement
-      if (!target.closest('.popper') && !target.closest('.expand-button')) {
+      if (!target.closest('.popper') && !target.closest('.expand-button') && !target.closest('.btn-save') && !target.closest('.btn-clear')) {
         setSavePopperVisible(false)
         setClearPopperVisible(false)
         setPendingSaveType(null)
@@ -136,7 +136,7 @@ function ActionBar({
     <div data-tauri-drag-region="deep" className="action-bar" style={{ paddingLeft: navigator.platform.startsWith('Mac') ? '78px' : '0', paddingRight: navigator.platform.startsWith('Win') ? '150px' : '10px' }}>
 
       <Tooltip title={__('add')} placement="bottom">
-        <button type="button" onClick={onAdd}>
+        <button type="button" className="btn-add" onClick={onAdd}>
           <Icon name="add" />
         </button>
       </Tooltip>
@@ -175,11 +175,13 @@ function ActionBar({
         <Tooltip title={__('save')} placement="bottom">
           <button
             type="button"
+            className="btn-save"
             disabled={!count}
             onClick={handleSaveButtonClick}
           >
             <div>
               <Icon name="save" />
+              <Icon name="expand-more" className="modern-chevron" />
             </div>
           </button>
         </Tooltip>
@@ -205,11 +207,13 @@ function ActionBar({
         <Tooltip title={__('clear')} placement="bottom">
           <button
             type="button"
+            className="btn-clear"
             disabled={!count}
             onClick={handleClearButtonClick}
           >
             <div>
               <Icon name="delete" />
+              <Icon name="expand-more" className="modern-chevron" />
             </div>
             {sizeIncreaseCount ? <i className="dot" /> : null}
           </button>
@@ -258,7 +262,7 @@ function ActionBar({
         <Tooltip title={__('resize')} placement="bottom">
           <button
             type="button"
-            className={classnames({ '-active': resizeEnabled })}
+            className={classnames('btn-resize', { '-active': resizeEnabled })}
             onClick={() => setResizePanelVisible(!resizePanelVisible)}
           >
             <Icon name="resize" />
@@ -269,7 +273,7 @@ function ActionBar({
       <Tooltip title={__('settings')} placement="bottom">
         <button
           type="button"
-          className={classnames({
+          className={classnames('btn-settings', {
             '-active': optionsVisible,
           })}
           onClick={handleOptionsVisibleClick}

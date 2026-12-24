@@ -10,7 +10,13 @@ import Alone from '../../renderer/containers/Alone'
 import actions from '../../renderer/store/actionCreaters'
 import { createStore } from '../../renderer/store/store'
 
-jest.mock('../../bridge/web', () => ({ imagineAPI: { preview: jest.fn(), logger: { error: jest.fn() } } }))
+jest.mock('../../bridge/web', () => ({
+  imagineAPI: {
+    preview: jest.fn(),
+    ipcSend: jest.fn(),
+    logger: { error: jest.fn() },
+  },
+}))
 jest.mock('../../renderer/containers/Alone.less', () => ({}))
 jest.mock('../../renderer/components/ImageViewer.less', () => ({}))
 jest.mock('../../renderer/components/RadioGroup.less', () => ({}))
@@ -98,4 +104,36 @@ test('a rejected PDF preview ends the loading state even when the result is avai
   expect(root.querySelector('[role=alert]')?.textContent).toBe('Could not load the preview')
   act(() => { tabs[1].click() })
   expect(root.querySelector('img')?.getAttribute('src')).toBe(output.url)
+})
+
+test('detail header exposes basename, resolution, save dropdown, settings button and Escape guard', () => {
+  const store = openTask({ ...image, originalName: '/Users/demo/photos/sunset.jpg' })
+  expect(root.querySelector('.alone-filename')?.textContent).toBe('sunset.jpg')
+  const saveBtn = root.querySelector<HTMLButtonElement>('.alone-save-btn')
+  expect(saveBtn?.disabled).toBe(true)
+
+  act(() => { store.dispatch(actions.taskOptimizeSuccess(image.id, output)) })
+  expect(saveBtn?.disabled).toBe(false)
+
+  const img = root.querySelector('img') as HTMLImageElement
+  Object.defineProperty(img, 'naturalWidth', { value: 1920, configurable: true })
+  Object.defineProperty(img, 'naturalHeight', { value: 1080, configurable: true })
+  act(() => { img.dispatchEvent(new Event('load')) })
+  expect(root.querySelector('.alone-resolution')?.textContent).toBe('1920 × 1080')
+
+  act(() => { saveBtn?.click() })
+  expect(root.querySelectorAll('.alone-save-menu [role=menuitem]').length).toBe(3)
+  act(() => { window.dispatchEvent(new KeyboardEvent('keyup', { keyCode: 27 })) })
+  expect(root.querySelector('.alone-save-menu')).toBeNull()
+  expect(store.getState().globals.activeId).toBe(image.id)
+
+  const settingsBtn = root.querySelector<HTMLButtonElement>('.alone-settings-btn')
+  act(() => { settingsBtn?.click() })
+  expect(store.getState().globals.optionsVisible).toBe(true)
+  act(() => { window.dispatchEvent(new KeyboardEvent('keyup', { keyCode: 27 })) })
+  expect(store.getState().globals.activeId).toBe(image.id)
+
+  act(() => { store.dispatch(actions.optionsVisible(false)) })
+  act(() => { window.dispatchEvent(new KeyboardEvent('keyup', { keyCode: 27 })) })
+  expect(store.getState().globals.activeId).toBeNull()
 })

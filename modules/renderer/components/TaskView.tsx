@@ -15,6 +15,7 @@ import {
   SupportedExt,
   Empty,
 } from '../../common/types'
+import * as _ from '../../common/utils'
 import __ from '../../locales'
 import { isTaskSavable } from '../../common/task'
 
@@ -101,6 +102,10 @@ class TaskView extends PureComponent<ITaskProps & ITaskDispatchProps, Empty> {
     const destImage = task.optimized || task.image
     const isProcessing = task.status === TaskStatus.PROCESSING
     const exportExt = options.exportExt || image.ext
+    const percent = task.status === TaskStatus.DONE && task.optimized && image.size > 0
+      ? _.percent((image.size - task.optimized.size) / image.size)
+      : null
+    const showPercent = percent !== null
 
     return (
       <div className={classnames('task-view', `-${task.status}`)} onContextMenu={this.handleContextMenu}>
@@ -115,19 +120,34 @@ class TaskView extends PureComponent<ITaskProps & ITaskDispatchProps, Empty> {
               hoverMode
               popper={<div className="popper-body">{task.status}</div>}
             >
-              <span className="traffic">
+              <span
+                className={classnames('traffic', {
+                  '-has-percent': showPercent,
+                  '-decreased': showPercent && percent > 0,
+                  '-increased': showPercent && percent <= 0,
+                  '-saved': task.saved,
+                })}
+              >
                 <Icon
                   name={isProcessing ? 'color' : 'dot'}
-                  className={classnames({
+                  className={classnames('traffic-icon', {
                     '-spin': isProcessing,
                   })}
                 />
+                {showPercent && (
+                  <span className="traffic-percent">
+                    {task.saved && <Icon name="success" className="traffic-saved-icon" />}
+                    {percent >= 0 ? '-' : '+'}
+                    {Math.abs(percent)}
+                    %
+                  </span>
+                )}
               </span>
             </Popper>
 
             {
               task.status === TaskStatus.FAIL ? (
-                <button type="button" onClick={this.handleRefreah}>
+                <button type="button" className="task-refresh-btn" onClick={this.handleRefreah}>
                   <Icon name="refresh" />
                 </button>
               ) : null
@@ -154,7 +174,12 @@ class TaskView extends PureComponent<ITaskProps & ITaskDispatchProps, Empty> {
                 </div>
               )}
             >
-              <button type="button" disabled={!isTaskSavable(task)} onClick={this.stopEvent}>
+              <button
+                type="button"
+                className="task-save-btn"
+                disabled={!isTaskSavable(task)}
+                onClick={this.stopEvent}
+              >
                 <Icon name="down" />
               </button>
             </Popper>

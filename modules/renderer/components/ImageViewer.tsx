@@ -12,17 +12,22 @@ import './ImageViewer.less'
 
 interface ImageViewerProps {
   src?: string
-  width?: number
-  height?: number
   beforeSrc?: string
   afterSrc?: string
   compareMode?: boolean
   loading?: string
   error?: string
+  material?: string
+  hideMaterialList?: boolean
+  hideZoomControl?: boolean
+  onMaterialChange?(material: string): void
+  onZoomChange?(zoom: number): void
+  onImageDimensions?(width: number, height: number): void
 }
 
 interface ImageViewerState {
   imageNaturalWidth: number
+  imageNaturalHeight: number
   zoom: number
   x: number
   y: number
@@ -30,8 +35,8 @@ interface ImageViewerState {
   imageError: boolean
 }
 
-const ZOOM_MIN = 1 / 8
-const ZOOM_MAX = 16
+export const ZOOM_MIN = 1 / 8
+export const ZOOM_MAX = 16
 
 const zoomCoop = coop(ZOOM_MIN, ZOOM_MAX)
 
@@ -39,7 +44,11 @@ const roundZoom = (zoom: number) => 2 ** Math.round(Math.log2(zoom))
 
 const floorZoom = (zoom: number) => 2 ** Math.floor(Math.log2(zoom))
 
-const materials = [
+const isModernAppearance = () => (
+  typeof document !== 'undefined' && Boolean(document.documentElement.dataset.appearance)
+)
+
+export const VIEWER_MATERIALS = [
   'gradient',
   'transparent',
   'white',
@@ -65,10 +74,11 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
 
     this.state = {
       imageNaturalWidth: 0,
+      imageNaturalHeight: 0,
       zoom: 1,
       x: 0,
       y: 0,
-      material: materials[0],
+      material: props.material || VIEWER_MATERIALS[0],
       imageError: false,
     }
   }
@@ -77,12 +87,16 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
     this.backdrop?.addEventListener('wheel', this.handleWheel, { passive: false })
     document.addEventListener('mousemove', this.handleMouseMove)
     document.addEventListener('mouseup', this.handleMouseUp)
+    this.props.onZoomChange?.(this.state.zoom)
   }
 
-  componentDidUpdate(prev: ImageViewerProps) {
+  componentDidUpdate(prev: ImageViewerProps, prevState: ImageViewerState) {
     if (this.state.imageError && (prev.beforeSrc !== this.props.beforeSrc
       || prev.afterSrc !== this.props.afterSrc || prev.src !== this.props.src)) {
       this.setState({ imageError: false })
+    }
+    if (prevState.zoom !== this.state.zoom) {
+      this.props.onZoomChange?.(this.state.zoom)
     }
   }
 
@@ -99,6 +113,15 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
 
     const { naturalWidth, naturalHeight } = this.image
     const { clientWidth, clientHeight } = this.backdrop
+    if (!naturalWidth || !naturalHeight || !clientWidth || !clientHeight) {
+      return 1
+    }
+
+    if (isModernAppearance()) {
+      const usableW = Math.max(clientWidth - 72, 120)
+      const usableH = Math.max(clientHeight - 208, 120)
+      return zoomCoop(Math.min(usableW / naturalWidth, usableH / naturalHeight, 1))
+    }
 
     return floorZoom(Math.min(clientWidth / naturalWidth, clientHeight / naturalHeight) * 0.9)
   }
@@ -108,15 +131,19 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
       return
     }
 
-    this.setState({
-      imageError: false,
-      imageNaturalWidth: this.image.naturalWidth,
-    })
+    const { naturalWidth, naturalHeight } = this.image
+    const isFirstLoad = !this.state.imageNaturalWidth
+    const nextZoom = isFirstLoad ? this.initialZoom() : undefined
 
-    if (!this.state.imageNaturalWidth) {
-      this.setState({
-        zoom: this.initialZoom(),
-      })
+    this.setState((state) => ({
+      imageError: false,
+      imageNaturalWidth: naturalWidth,
+      imageNaturalHeight: naturalHeight,
+      zoom: nextZoom ?? state.zoom,
+    }))
+
+    if (naturalWidth > 0 && naturalHeight > 0) {
+      this.props.onImageDimensions?.(naturalWidth, naturalHeight)
     }
   }
 
@@ -128,6 +155,8 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
 
   handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return
+    const target = e.target as HTMLElement | null
+    if (target?.closest?.('[data-rcs="handle-container"]')) return
     e.preventDefault()
     this.dragging = true
     this.prevScreenX = e.screenX
@@ -179,31 +208,23 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
     }
   }
 
-  handleZoomOut = (e: React.MouseEvent<HTMLElement>) => {
-    e.stopPropagation()
-
-    const { zoom } = this.state
-    this.setState({
-      zoom: roundZoom(zoom * 2),
+  zoomIn = () => {
+    this.setState((state) => ({
+      zoom: zoomCoop(isModernAppearance() ? state.zoom * 2 : roundZoom(state.zoom * 2)),
       x: 0,
       y: 0,
-    })
+    }))
   }
 
-  handleZoomIn = (e: React.MouseEvent<HTMLElement>) => {
-    e.stopPropagation()
-
-    const { zoom } = this.state
-    this.setState({
-      zoom: roundZoom(zoom / 2),
+  zoomOut = () => {
+    this.setState((state) => ({
+      zoom: zoomCoop(isModernAppearance() ? state.zoom / 2 : roundZoom(state.zoom / 2)),
       x: 0,
       y: 0,
-    })
+    }))
   }
 
-  handleFocusCenter = (e: React.MouseEvent<HTMLElement>) => {
-    e.stopPropagation()
-
+  fitToView = () => {
     this.setState({
       x: 0,
       y: 0,
@@ -211,10 +232,42 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
     })
   }
 
-  handleMaterialChange = (value: string) => {
+  setActualSize = () => {
     this.setState({
-      material: value,
+      x: 0,
+      y: 0,
+      zoom: 1,
     })
+  }
+
+  handleZoomOut = (e: React.MouseEvent<HTMLElement>) => {
+    e.stopPropagation()
+    this.zoomIn()
+  }
+
+  handleZoomIn = (e: React.MouseEvent<HTMLElement>) => {
+    e.stopPropagation()
+    this.zoomOut()
+  }
+
+  handleFocusCenter = (e: React.MouseEvent<HTMLElement>) => {
+    e.stopPropagation()
+    this.fitToView()
+  }
+
+  handleActualSize = (e: React.MouseEvent<HTMLElement>) => {
+    e.stopPropagation()
+    this.setActualSize()
+  }
+
+  handleMaterialChange = (value: string) => {
+    if (this.props.onMaterialChange) {
+      this.props.onMaterialChange(value)
+    } else {
+      this.setState({
+        material: value,
+      })
+    }
   }
 
   renderMaterialItem(material: string) {
@@ -227,6 +280,8 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
       x,
       y,
       imageError,
+      imageNaturalWidth,
+      imageNaturalHeight,
     } = this.state
 
     const {
@@ -240,12 +295,26 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
       return <div className="image-loading" role="status">{loading}</div>
     }
 
+    const pixelated = zoom >= 2
+
     if (compareMode && beforeSrc && afterSrc) {
+      const hasDimensions = imageNaturalWidth > 0 && imageNaturalHeight > 0
+      const fallbackScale = zoom * ((this.image?.naturalHeight || window.innerHeight) / window.innerHeight)
+      const stageStyle: React.CSSProperties = hasDimensions
+        ? {
+          width: imageNaturalWidth * zoom,
+          height: imageNaturalHeight * zoom,
+          transform: `translate(${x}px, ${y}px)`,
+          flexShrink: 0,
+        }
+        : {
+          transform: `translate(${x}px, ${y}px) scale(${fallbackScale})`,
+        }
+
       return (
         <div
-          style={{
-            transform: `translate(${x}px, ${y}px) scale(${zoom * (this.image?.naturalHeight || window.innerHeight) / window.innerHeight})`,
-          }}
+          className={classnames('compare-stage', { '-pixelated': pixelated })}
+          style={stageStyle}
         >
           <ReactCompareSlider
             itemOne={(
@@ -270,6 +339,7 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
           <img
             className="image -transition"
             src={src}
+            alt=""
             onLoad={this.handleImageLoad}
             onError={this.handleImageError}
             ref={(el) => { this.image = el }}
@@ -284,10 +354,10 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
 
     if (src) {
       return (
-        // eslint-disable-next-line jsx-a11y/alt-text
         <img
-          className="image -transition"
+          className={classnames('image -transition', { '-pixelated': pixelated })}
           src={src}
+          alt=""
           onLoad={this.handleImageLoad}
           onError={this.handleImageError}
           ref={(el) => { this.image = el }}
@@ -305,8 +375,8 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
   render() {
     const {
       zoom,
-      material,
     } = this.state
+    const material = this.props.material ?? this.state.material
 
     return (
       <div
@@ -323,39 +393,50 @@ export default class ImageViewer extends PureComponent<ImageViewerProps, ImageVi
           }
         </div>
 
-        <div className="zoom-control">
-          <button
-            type="button"
-            className="paper"
-            onClick={this.handleFocusCenter}
-          >
-            <Icon name="focus" />
-          </button>
-          <button
-            type="button"
-            className="paper"
-            onClick={this.handleZoomOut}
-            disabled={zoom >= ZOOM_MAX}
-          >
-            +
-          </button>
-          <button
-            type="button"
-            className="paper"
-            onClick={this.handleZoomIn}
-            disabled={zoom <= ZOOM_MIN}
-          >
-            -
-          </button>
-        </div>
+        {!this.props.hideZoomControl && (
+          <div className="zoom-control">
+            <button
+              type="button"
+              className="paper"
+              onClick={this.handleFocusCenter}
+            >
+              <Icon name="focus" />
+            </button>
+            <button
+              type="button"
+              className="paper"
+              onClick={this.handleZoomOut}
+              disabled={zoom >= ZOOM_MAX}
+            >
+              +
+            </button>
+            <button
+              type="button"
+              className="paper"
+              onClick={this.handleZoomIn}
+              disabled={zoom <= ZOOM_MIN}
+            >
+              -
+            </button>
+            <button
+              type="button"
+              className="zoom-actual-btn"
+              onClick={this.handleActualSize}
+            >
+              1:1
+            </button>
+          </div>
+        )}
 
-        <RadioGroup
-          className="material-list"
-          data={materials}
-          value={material}
-          renderItem={this.renderMaterialItem}
-          onChange={this.handleMaterialChange}
-        />
+        {!this.props.hideMaterialList && (
+          <RadioGroup
+            className="material-list"
+            data={VIEWER_MATERIALS}
+            value={material}
+            renderItem={this.renderMaterialItem}
+            onChange={this.handleMaterialChange}
+          />
+        )}
       </div>
     )
   }

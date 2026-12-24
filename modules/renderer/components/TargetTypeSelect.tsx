@@ -39,7 +39,7 @@ class TargetTypeSelect extends PureComponent<ITargetTypeSelectProps, Empty> {
 
     return (
       <Select
-        className={classnames('select-ext-type', className)}
+        className={classnames('select-ext-type', `format-${targetExt}`, className)}
         value={this.props.firstFrameOnly ? `${targetExt}/still` : targetExt}
         onChange={this.handleChange}
       >

@@ -28,7 +28,7 @@ export default function subscribe(store: Store<IState>) {
     }
 
     if (!shallowCompare(backendState, nextBackendState)) {
-      imagineAPI.ipcSend(IpcChannel.SYNC, nextBackendState)
+      imagineAPI?.ipcSend(IpcChannel.SYNC, nextBackendState)
     }
 
     backendState = nextBackendState

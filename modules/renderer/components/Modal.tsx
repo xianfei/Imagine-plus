@@ -31,7 +31,8 @@ export default class Modal extends PureComponent<IModalProps, Empty> {
                     style={{ left: navigator.platform.startsWith('Mac') ? '85px' : '5px' }}
                     onClick={this.props.onClose}
                   >
-                    <Icon name="up" />
+                    <Icon name="up" className="classic-back-icon" />
+                    <Icon name="expand-more" className="modern-back-icon" />
                   </button>
                   {this.props.children}
                 </div>
