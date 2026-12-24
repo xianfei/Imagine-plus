@@ -27,6 +27,8 @@ export interface ImagineAPI {
     action(): void
   }[]): Promise<void>
   confirm?(message: string): Promise<boolean>
+  /** Evaluate the warning at close time. No message means the window can close. */
+  confirmBeforeClose?(getMessage: () => string | undefined): Promise<void>
   logger: ILogger
   ipcSend<T extends keyof RendererIpcPayload>(channel: T, payload: RendererIpcPayload[T]): void,
   ipcSendSync<T extends keyof RendererIpcPayload>(channel: T, payload: RendererIpcPayload[T]): unknown

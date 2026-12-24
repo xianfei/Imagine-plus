@@ -1,6 +1,6 @@
 import { defaultDropsAnimation } from '../../common/task'
 import actions from '../store/actionCreaters'
-import { getActiveTask } from '../store/selectors'
+import { getActiveTask, getUnsavedTaskCount } from '../store/selectors'
 import store from '../store/store'
 import {
   IpcChannel, IImageFile, SaveType, IUpdateInfo, IBusyChange,
@@ -64,5 +64,10 @@ export default async function listenIpc() {
 
   imagineAPI.ipcListen(IpcChannel.BUSY_CHANGE, (data: IBusyChange) => {
     store.dispatch(actions.busyChange(data))
+  })
+
+  await imagineAPI.confirmBeforeClose?.(() => {
+    const count = getUnsavedTaskCount(store.getState())
+    return count ? __('unsaved_close_confirm', count) : undefined
   })
 }

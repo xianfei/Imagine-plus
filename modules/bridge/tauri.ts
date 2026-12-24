@@ -108,6 +108,34 @@ export function createTauriAPI(): ImagineAPI {
       const result = await invoke<string>('plugin:dialog|message', { message, buttons: 'OkCancel' })
       return result === 'Ok'
     },
+    async confirmBeforeClose(getMessage) {
+      let pending = false
+      // Tauri awaits this handler before destroying the window. A synthetic
+      // beforeunload event cannot wait for the native dialog's promise.
+      await getCurrentWindow().onCloseRequested(async (event) => {
+        if (pending) {
+          event.preventDefault()
+          return
+        }
+        pending = true
+        try {
+          const message = getMessage()
+          if (!message) return
+          const close = __('close_anyway')
+          const result = await invoke<string>('plugin:dialog|message', {
+            message,
+            kind: 'warning',
+            buttons: { OkCancelCustom: [close, __('cancel')] },
+          })
+          if (result !== close) event.preventDefault()
+        } catch (error) {
+          event.preventDefault()
+          logger.error(error)
+        } finally {
+          pending = false
+        }
+      })
+    },
 
     ipcSend(channel: string, payload?: unknown) {
       switch (channel) {
@@ -231,17 +259,6 @@ export function createTauriAPI(): ImagineAPI {
 
 /** prime the config cache and kick off the update check before first render */
 export async function initTauriBridge(): Promise<void> {
-  // Tauri never fires beforeunload on window close; replay the close
-  // request as a cancelable synthetic event so the renderer can warn
-  // about unsaved imported images.
-  getCurrentWindow().onCloseRequested((event) => {
-    const e = new Event('beforeunload', { cancelable: true })
-    window.dispatchEvent(e)
-    if (e.defaultPrevented) {
-      event.preventDefault()
-    }
-  })
-
   configCache = (await invoke<Record<string, unknown>>('store_get_all')) || {}
 
   if (configCache.checkupdate !== false) {
