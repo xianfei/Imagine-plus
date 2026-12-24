@@ -6,6 +6,7 @@ import { Provider } from 'react-redux'
 import { SupportedExt } from '../../common/types'
 import { setup } from '../../locales'
 import Settings from '../../renderer/containers/Settings'
+import { applyAppearance, getSettings, saveSettings } from '../../renderer/store/storage'
 import actions from '../../renderer/store/actionCreaters'
 import { createStore } from '../../renderer/store/store'
 
@@ -50,6 +51,7 @@ afterEach(() => {
   act(() => { ReactDOM.unmountComponentAtNode(root) })
   root.remove()
   localStorage.clear()
+  applyAppearance()
 })
 
 test('the five tabs share keyboard focus and navigation leaves current tasks alone', () => {
@@ -92,4 +94,33 @@ test('format, matrix, HDR and custom PDF preferences survive switching tabs', ()
   act(() => { Simulate.blur(field('#pdf-dpi')) })
   expect(field('#pdf-dpi').value).toBe('240')
   expect(store.getState().tasks[0].options.exportExt).toBe(SupportedExt.jpg)
+})
+
+test('appearance applies immediately, persists across tabs and leaves tasks and preferences intact', () => {
+  saveSettings({ language: 'zh', concurrency: 2 })
+  const store = renderSettings()
+  const { tasks } = store.getState()
+  const html = document.documentElement
+  expect(field('#classic').matches(':checked')).toBe(true)
+  for (const mode of ['modernDark', 'modernLight', 'classic']) {
+    act(() => { field(`#${mode}`).click() })
+    const expected = mode === 'classic' ? undefined : mode
+    expect(html.dataset.appearance).toBe(expected)
+    expect(getSettings()).toMatchObject({ appearance: mode, language: 'zh', concurrency: 2 })
+    clickTab(3)
+    clickTab(0)
+    expect(field(`#${mode}`).matches(':checked')).toBe(true)
+    applyAppearance()
+    applyAppearance(getSettings().appearance)
+    expect(html.dataset.appearance).toBe(expected)
+  }
+  expect(store.getState().tasks).toBe(tasks)
+})
+
+test('an unknown saved appearance falls back to Classic', () => {
+  localStorage.setItem('settings-v1', JSON.stringify({ appearance: 'invalid' }))
+  applyAppearance(getSettings().appearance)
+  renderSettings()
+  expect(field('#classic').matches(':checked')).toBe(true)
+  expect(document.documentElement.dataset.appearance).toBeUndefined()
 })

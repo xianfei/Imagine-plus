@@ -43,6 +43,7 @@ export const enum TaskStatus {
 
 export const enum IpcChannel {
   FILE_SELECT = 'FILE_SELECT',
+  FOLDER_SELECT = 'FOLDER_SELECT',
   FILE_SELECTED = 'FILE_SELECTED',
   FILE_ADD = 'FILE_ADD',
   OPTIMIZE = 'OPTIMIZE',
@@ -202,6 +203,7 @@ export interface RendererIpcPayload {
   [IpcChannel.READY]: null;
   [IpcChannel.FILE_ADD]: string[];
   [IpcChannel.FILE_SELECT]: null;
+  [IpcChannel.FOLDER_SELECT]: null;
   [IpcChannel.SAVE]: {
     images: IImageFile[];
     type: SaveType;

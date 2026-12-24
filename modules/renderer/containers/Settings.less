@@ -292,3 +292,112 @@
     padding: 4px;
   }
 }
+
+.appearance {
+  margin: 10px 0;
+  padding: 0;
+  border: none;
+  min-width: 0;
+  font-size: 13px;
+  legend { padding: 0; font-weight: 600; }
+
+  .appearance-options {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+    margin-top: 10px;
+  }
+
+  label {
+    position: relative;
+    cursor: pointer;
+    text-align: center;
+    line-height: 1.35;
+  }
+
+  input {
+    position: absolute;
+    opacity: 0;
+    width: 1px;
+    height: 1px;
+  }
+
+  .sample {
+    background: linear-gradient(130deg, #b5cfe8, #eef2ff);
+    display: flex;
+    justify-content: center;
+    border-radius: 10px;
+    padding: 10px 14px 0;
+    margin-bottom: 7px;
+    overflow: hidden;
+    outline: 1px solid #828fa638;
+    outline-offset: -1px;
+  }
+
+  .sample-window {
+    position: relative;
+    flex: 1;
+    max-width: 138px;
+    padding: 17px 6px 6px;
+    background: #fafaf9;
+    display: flex;
+    gap: 5px;
+    box-shadow: 0 3px 12px #17193233;
+    border-radius: 6px 6px 0 0;
+
+    &::before, &::after {
+      content: '';
+      position: absolute;
+      inset: 0 0 auto;
+      height: 12px;
+      background: #fff;
+      box-shadow: 0 1px 2px #13162e17;
+    }
+
+    &::after {
+      inset: 4px auto auto 6px;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: #fe7467;
+      box-shadow: 6px 0 #f4c04f, 12px 0 #43c967;
+    }
+  }
+
+  i {
+    flex: 1;
+    height: 29px;
+    border-bottom: 8px solid #fff;
+    border-radius: 2px;
+    background: url('../images/hdr-natural.jpg') 52% center / cover;
+    box-shadow: 0 1px 3px #25365824;
+    &:first-child { background-position: left; }
+    &:last-child { background-position: right; }
+  }
+
+  .modernLight { background: linear-gradient(130deg, #a2c6fa, #efd6fa); }
+  .modernDark { background: linear-gradient(130deg, #41629b, #282139); }
+
+  .modernLight, .modernDark {
+    i { border-radius: 5px; }
+    .sample-window {
+      border-radius: 10px 10px 0 0;
+      background: #ffffffad;
+      &::before { background: transparent; box-shadow: none; }
+    }
+  }
+
+  .modernDark {
+    .sample-window { background: #1c1f2de6; }
+    i { border-bottom-color: #404253; }
+  }
+
+  label:hover .sample { outline-color: var(--accent, #477ebd); }
+  input:checked + .sample {
+    outline: 2px solid var(--accent, #477ebd);
+    outline-offset: 2px;
+    + span { font-weight: 600; color: var(--accent-text, #336cae); }
+  }
+
+  input:focus-visible + .sample { box-shadow: 0 0 0 6px #5788c04d; }
+}

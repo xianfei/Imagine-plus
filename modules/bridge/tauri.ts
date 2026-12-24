@@ -118,6 +118,9 @@ export function createTauriAPI(): ImagineAPI {
         case IpcChannel.FILE_ADD:
           invoke('file_add', { files: payload })
           break
+        case IpcChannel.FOLDER_SELECT:
+          invoke('folder_select')
+          break
         case IpcChannel.FILE_SELECT:
           invoke('file_select')
           break

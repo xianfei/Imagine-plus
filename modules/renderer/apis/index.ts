@@ -11,6 +11,8 @@ import { imagineAPI } from '../../bridge/web'
 
 export const fileAdd = (files: string[]) => imagineAPI.ipcSend(IpcChannel.FILE_ADD, files)
 
+export const folderSelect = () => imagineAPI.ipcSend(IpcChannel.FOLDER_SELECT, null)
+
 export const fileSelect = () => imagineAPI.ipcSend(IpcChannel.FILE_SELECT, null)
 
 /**

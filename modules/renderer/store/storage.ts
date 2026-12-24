@@ -37,7 +37,20 @@ export const saveOptions = (options: IStorageContent) => {
 /**
  * renderer-only app settings (no backend involvement needed)
  */
+export const appearances = ['classic', 'modernLight', 'modernDark'] as const
+export type Appearance = typeof appearances[number]
+
+export function applyAppearance(appearance?: Appearance) {
+  const root = document.documentElement
+  if (appearance === 'modernLight' || appearance === 'modernDark') {
+    root.dataset.appearance = appearance
+  } else {
+    delete root.dataset.appearance
+  }
+}
+
 interface IAppSettings {
+  appearance?: Appearance
   outputPreferences?: IOutputPreferences
   /** locale code, or 'auto' to follow the system */
   language?: string

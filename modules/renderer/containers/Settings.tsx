@@ -273,6 +273,45 @@ function SettingsTabs({ active, select }: { active: SettingsTab, select(tab: Set
   )
 }
 
+function AppearancePicker() {
+  const [selected, setSelected] = React.useState(() => {
+    const { appearance } = storage.getSettings()
+    return appearance && storage.appearances.includes(appearance) ? appearance : 'classic'
+  })
+
+  return (
+    <fieldset className="appearance">
+      <legend>{__('appearance')}</legend>
+      <div className="appearance-options">
+        {storage.appearances.map((mode) => (
+          <label key={mode} htmlFor={mode}>
+            <input
+              type="radio"
+              name="appearance"
+              id={mode}
+              value={mode}
+              checked={selected === mode}
+              onChange={() => {
+                setSelected(mode)
+                storage.applyAppearance(mode)
+                storage.saveSettings({ appearance: mode })
+              }}
+            />
+            <span className={`sample ${mode}`} aria-hidden="true">
+              <span className="sample-window">
+                <i />
+                <i />
+                <i />
+              </span>
+            </span>
+            <span>{__(mode)}</span>
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  )
+}
+
 function Settings(props: IProps & IDispatchProps) {
   const {
     visible, optionsMap, preferences, onPreferencesChange, onOptionsChange, onApply, onClose,
@@ -332,6 +371,7 @@ function Settings(props: IProps & IDispatchProps) {
         <div id="settings-panel" key={tab} role="tabpanel" aria-labelledby={`tab-${tab}`} tabIndex={0}>
           {tab === 'general' && (
             <>
+              <section><AppearancePicker /></section>
               <section>
                 <div className="settings-row">
                   <span className="row-label">{__('language')}</span>
