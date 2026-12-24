@@ -2,65 +2,77 @@
 html[data-appearance='modernLight'] {
   color-scheme: light;
   --canvas: #f2f4f8;
-  --panel: #ffffffbf;
-  --glass: #ffffffd9;
+  --panel: #ffffff73;
+  --glass: #ffffffa8;
+  --rim: #fffffff0;
+  --reflection: #ffffff7a;
   --surface: #fff;
   --control: #2732560d;
   --line: #23284916;
   --ink: #20222a;
   --muted: #596070;
-  --accent: #87b62e;
-  --accent-text: #476c0d;
-  --selected: #ecf6dc;
-  --wash: #cecef755;
-  --glow: #c3dcff75;
+  --accent: #0875ed;
+  --accent-text: #045cbf;
+  --selected: #dcecff;
+  --wash: #d9bcff80;
+  --glow: #9ccbff8a;
   --shadow: 0 6px 21px #27355112, 0 1px 3px #28355810;
 }
 
 html[data-appearance='modernDark'] {
   color-scheme: dark;
-  --canvas: #17181e;
-  --panel: #2a2c34d9;
-  --glass: #26272fed;
+  --canvas: #10121b;
+  --panel: #41496352;
+  --glass: #171a27bc;
+  --rim: #ffffff54;
+  --reflection: #ffffff19;
   --surface: #343640;
   --control: #f1f3ff12;
   --line: #eef3ff21;
   --ink: #f4f5fa;
   --muted: #bdc1cf;
-  --accent: #b1d858;
-  --accent-text: #c4e986;
-  --selected: #3b4929;
-  --wash: #6354a02b;
-  --glow: #33507d45;
+  --accent: #439aff;
+  --accent-text: #99caff;
+  --selected: #1d3960;
+  --wash: #814dc950;
+  --glow: #2e65bd66;
   --shadow: 0 6px 20px #0002, 0 1px 3px #0003;
 }
 
-.glass() {
-  background: var(--glass);
+// Directional highlights without a separate compositing layer on every grid tile.
+.glass-surface(@fill: var(--panel)) {
+  background: linear-gradient(150deg, var(--reflection), transparent 48%), @fill;
+  box-shadow: inset 0 1px 1px var(--rim), inset 0 -1px 1px var(--reflection),
+    inset 0 0 0 1px var(--line), var(--shadow);
+}
+
+.glass(@fill: var(--glass)) {
+  .glass-surface(@fill);
   color: var(--ink);
-  box-shadow: var(--shadow), inset 0 0 0 1px var(--line);
   -webkit-backdrop-filter: blur(22px) saturate(130%);
   backdrop-filter: blur(22px) saturate(130%);
 }
 
 .primary() {
-  background: #b2d959;
-  color: #22310b;
+  background: linear-gradient(#1376ef, #0560db);
+  box-shadow: inset 0 1px 1px #ffffff8c, inset 0 -1px 2px #0044b570, 0 4px 12px #0068ea33;
+  color: white;
   font-weight: 600;
   cursor: pointer;
   border: 0;
   border-radius: 30px;
-  &:hover { background: #c1e870; }
+  &:hover { background: linear-gradient(#0866dc, #0455c6); }
 }
 
 html[data-appearance] {
+  accent-color: var(--accent);
   body, .modal { color: var(--ink); background: var(--canvas); }
   button, input, select { font-family: inherit; }
   select option, select optgroup { background: var(--surface); color: var(--ink); }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   .layout, .settings-page {
-    background: radial-gradient(ellipse at 15% 0%, var(--glow), transparent 66%),
+    background: radial-gradient(ellipse at 5% 0%, var(--glow), transparent 66%),
       radial-gradient(ellipse at 96% 90%, var(--wash), transparent 62%), var(--canvas);
   }
 
@@ -105,30 +117,43 @@ html[data-appearance] {
     overflow: auto;
 
     .drop-panel {
+      .glass(var(--panel));
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 12px;
       padding: clamp(22px, 6vh, 52px) clamp(26px, 6vw, 70px);
-      background: var(--panel);
-      border: 1px solid var(--line);
       border-radius: 30px;
-      box-shadow: var(--shadow);
-      color: var(--ink);
       font-size: 21px;
       font-weight: 600;
 
-      .drop-symbol {
-        display: block;
-        width: 44px;
-        padding: 18px;
+      .drop-logo {
+        display: grid;
+        position: relative;
+        isolation: isolate;
         margin-bottom: 8px;
+        &::before {
+          content: '';
+          position: absolute;
+          z-index: -1;
+          inset: -9% -18%;
+          border-radius: 50%;
+          background: conic-gradient(from -45deg, #45dfff, #7395ff, #f49adc, #ac71ff, #388aff, #45dfff);
+          filter: blur(19px);
+          opacity: .65;
+        }
+      }
+
+      .drop-symbol {
+        width: 46px;
+        padding: 18px;
         stroke: currentColor;
         stroke-width: 1.7;
         fill: none;
-        background: linear-gradient(130deg, var(--glow), var(--wash)), var(--panel);
+        background: radial-gradient(ellipse at 32% 0%, #ffffff61, transparent 55%), var(--panel);
         border-radius: 50%;
-        box-shadow: inset 0 1px 1px #fff6, 0 8px 25px var(--wash);
+        box-shadow: inset 1px 1px 1px #ffffffc2, inset -1px -1px 2px #ffffff80,
+          inset 0 0 10px #ffffff47, 0 6px 14px #312e7824;
       }
 
       small { display: block; font-size: 12px; font-weight: 400; color: var(--muted); }
@@ -159,16 +184,16 @@ html[data-appearance] {
 
   .layout.-drag::after { box-shadow: inset 0 0 0 3px var(--accent); pointer-events: none; }
   .task-view {
+    .glass-surface();
     border-radius: 19px;
-    background: var(--panel);
-    box-shadow: var(--shadow), inset 0 0 0 1px var(--line);
     &:hover { background: var(--surface); }
     .image-options, .image-view { border-color: var(--line); }
     .image-view { background: var(--control); }
     .image-options input[type='range'] { min-width: 0; }
     .image-options .ranger { min-width: 44px; }
     .image-sizes { font-variant-numeric: tabular-nums; }
-    .size-less { color: var(--accent-text); }
+    &.-DONE .traffic { color: var(--accent); }
+    .size-less:not(.-increased) { color: var(--accent-text); }
     .image-view-menu, &:hover .image-view-menu {
       top: 7px;
       left: 7px;
@@ -177,9 +202,8 @@ html[data-appearance] {
       color: var(--ink);
       gap: 4px;
       > button, > .traffic {
-        background: var(--glass);
+        .glass-surface(var(--glass));
         border-radius: 50%;
-        box-shadow: var(--shadow);
       }
       .close { color: var(--ink); &:hover { color: white; background: #ce3757; } }
     }
@@ -241,9 +265,8 @@ html[data-appearance] {
     }
 
     section {
+      .glass-surface();
       color: var(--ink);
-      background: var(--panel);
-      box-shadow: var(--shadow), inset 0 0 0 1px var(--line);
       border-radius: 16px;
     }
 
@@ -351,7 +374,7 @@ html[data-appearance] {
   }
 
   .actionbar-popper { margin-top: 6px !important; }
-  .busy-overlay { background: var(--panel); }
+  .busy-overlay { background: var(--glass); }
   .busy-overlay-card { .glass(); border-radius: 20px; }
   .messager:not(.-error) { background: var(--surface); color: var(--ink); }
 }
