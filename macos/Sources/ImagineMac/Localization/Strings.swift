@@ -78,6 +78,12 @@ struct L10n: Sendable {
     var hdrMappingLabel: String { t("HDR / RAW to SDR", "HDR / RAW 转 SDR") }
     var hdrNatural: String { t("Natural highlights", "自然高光") }
     var hdrVivid: String { t("Preserve more highlight color", "保留更多高光色彩") }
+    var hdrNaturalHint: String {
+        t("Highlights fade gently to white. Try this for sunsets and backlit portraits.", "亮部柔和地过渡到白色，适合日落和逆光人像。")
+    }
+    var hdrVividHint: String {
+        t("Bright areas keep more color. Try this for vivid skies, neon signs and stage lights.", "亮部保留更多原有色彩，适合晚霞、霓虹灯和舞台灯光。")
+    }
     var hdrPreviewLabel: String { t("Enable HDR Preview (EDR)", "启用软件内 HDR 预览（EDR）") }
     var showSummaryLabel: String { t("Show Floating Savings Bar", "显示底部体积统计胶囊") }
     var checkUpdatesOnLaunch: String { t("Check for Updates Automatically", "启动时自动检查更新") }

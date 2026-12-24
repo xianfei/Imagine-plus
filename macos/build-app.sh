@@ -69,7 +69,10 @@ fi
 
 BIN_PATH="$(cd "$MACOS_DIR" && swift build "${SWIFT_ARGS[@]}" --show-bin-path)/ImagineMac"
 
+# Both desktop clients use the same pre-rendered HDR examples.
+HDR_EXAMPLES=("$ROOT_DIR"/modules/renderer/images/hdr-{natural,vivid}.jpg)
 if [[ "$BUILD_MODE" == "compile" ]]; then
+  cp "${HDR_EXAMPLES[@]}" "$(dirname "$BIN_PATH")/"
   echo "==> Compiled binary: $BIN_PATH"
   exit 0
 fi
@@ -81,6 +84,7 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/ImagineMac"
+cp "${HDR_EXAMPLES[@]}" "$APP_BUNDLE/Contents/Resources/"
 cp "$ROOT_DIR/src-tauri/icons/icon.icns" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST

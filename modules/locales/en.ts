@@ -61,6 +61,8 @@ export default {
   hdr_mapping: 'HDR / RAW to SDR',
   hdr_natural: 'Natural highlights',
   hdr_vivid: 'Preserve more highlight color',
+  hdr_natural_hint: 'Highlights fade gently to white. Try this for sunsets and backlit portraits.',
+  hdr_vivid_hint: 'Bright areas keep more color. Try this for vivid skies, neon signs and stage lights.',
   hdr_preview: 'Enable HDR preview',
   hdr_preview_toggle: 'Toggle HDR preview',
   check_update: 'Check for updates at launch',

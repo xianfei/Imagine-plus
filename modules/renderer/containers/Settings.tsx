@@ -13,6 +13,7 @@ import Icon from '../components/Icon'
 import Modal from '../components/Modal'
 import Select from '../components/Select'
 import ImageOptions from '../components/ImageOptions'
+import HDRMappingPicker from '../components/HDRMappingPicker'
 import TargetTypeSelect from '../components/TargetTypeSelect'
 import actions from '../store/actionCreaters'
 import * as storage from '../store/storage'
@@ -365,17 +366,10 @@ function Settings(props: IProps & IDispatchProps) {
               <span>{__('keep_10bit')}</span>
             </label>
           </div>
-          <div className="settings-row">
-            <label htmlFor="hdr-mapping" className="row-label-wide">{__('hdr_mapping')}</label>
-            <Select
-              id="hdr-mapping"
-              value={preferences.vividHdr ? 'vivid' : 'natural'}
-              onChange={(e) => onPreferencesChange({ vividHdr: e.target.value === 'vivid' })}
-            >
-              <option value="natural">{__('hdr_natural')}</option>
-              <option value="vivid">{__('hdr_vivid')}</option>
-            </Select>
-          </div>
+          <HDRMappingPicker
+            vivid={preferences.vividHdr ?? false}
+            onChange={(vividHdr) => onPreferencesChange({ vividHdr })}
+          />
           <div className="settings-row">
             <label htmlFor="hdr-preview">
               <input

@@ -61,6 +61,8 @@ export default {
   hdr_mapping: 'HDR / RAW 转 SDR',
   hdr_natural: '自然高光',
   hdr_vivid: '保留更多高光色彩',
+  hdr_natural_hint: '亮部柔和地过渡到白色，适合日落和逆光人像。',
+  hdr_vivid_hint: '亮部保留更多原有色彩，适合晚霞、霓虹灯和舞台灯光。',
   hdr_preview: '启用软件内 HDR 预览',
   hdr_preview_toggle: '切换 HDR 预览',
   check_update: '启动时检查更新',
