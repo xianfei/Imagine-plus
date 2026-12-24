@@ -14,7 +14,6 @@ import Modal from '../components/Modal'
 import Select from '../components/Select'
 import ImageOptions from '../components/ImageOptions'
 import HDRMappingPicker from '../components/HDRMappingPicker'
-import TargetTypeSelect from '../components/TargetTypeSelect'
 import actions from '../store/actionCreaters'
 import * as storage from '../store/storage'
 import { confirmAnimationLoss, imagineAPI } from '../../bridge/web'
@@ -84,6 +83,28 @@ interface IDispatchProps {
   onPreferencesChange(change: Partial<IOutputPreferences>): void
   onApply(): void
   onClose(): void
+}
+
+function Toggle({ id, label, ...input }: React.InputHTMLAttributes<HTMLInputElement> & { id: string, label: string }) {
+  return (
+    <div className="settings-row">
+      <label htmlFor={id}>
+        {label}
+        <input {...input} id={id} type="checkbox" />
+      </label>
+    </div>
+  )
+}
+
+function ConfigToggle({ configKey, label }: { configKey: string, label: string }) {
+  return (
+    <Toggle
+      id={configKey}
+      label={label}
+      defaultChecked={storeget(configKey, true)}
+      onChange={(e) => storeset(configKey, e.target.checked)}
+    />
+  )
 }
 
 function QualityMatrixTable({
@@ -156,59 +177,99 @@ function PdfSettingsSection({
 }: Pick<IProps, 'preferences'> & Pick<IDispatchProps, 'onPreferencesChange'>) {
   const dpi = preferences.pdfDpi ?? 150
   const whiteBg = preferences.pdfWhiteBg ?? true
-  const presetValue = PDF_DPI_PRESETS.includes(dpi) ? String(dpi) : 'custom'
+  const [draft, setDraft] = React.useState<string | null>(null)
 
   return (
     <section>
-      <h2>{__('pdf_settings')}</h2>
-      <p className="section-desc">{__('pdf_settings_desc')}</p>
+      <h2>{__('pdf_rendering')}</h2>
       <div className="settings-row">
-        <label className="row-label-wide" htmlFor="pdf-dpi-preset">{__('pdf_dpi')}</label>
+        <label htmlFor="pdf-dpi-preset">{__('pdf_dpi')}</label>
         <Select
           id="pdf-dpi-preset"
-          value={presetValue}
-          onChange={(e) => {
-            const val = e.target.value
-            if (val !== 'custom') {
-              onPreferencesChange({ pdfDpi: Number(val) })
-            } else if (PDF_DPI_PRESETS.includes(dpi)) {
-              onPreferencesChange({ pdfDpi: 200 })
-            }
-          }}
+          value={PDF_DPI_PRESETS.includes(dpi) ? dpi : 'custom'}
+          onChange={(e) => onPreferencesChange({ pdfDpi: Number(e.target.value) || 200 })}
         >
           {PDF_DPI_PRESETS.map((p) => (
-            <option key={p} value={String(p)}>{`${p} PPI`}</option>
+            <option key={p} value={p}>{`${p} PPI`}</option>
           ))}
           <option value="custom">{__('pdf_dpi_custom')}</option>
         </Select>
+      </div>
+      <div className="settings-row">
+        <label htmlFor="pdf-dpi">{`${__('pdf_dpi_custom')} (36–600 PPI)`}</label>
         <input
-          className="pdf-dpi-input"
+          id="pdf-dpi"
           type="number"
           min={36}
           max={600}
-          aria-label={__('pdf_dpi')}
-          value={dpi}
-          onChange={(e) => {
-            const next = e.currentTarget.valueAsNumber
-            if (Number.isFinite(next) && next >= 36 && next <= 600) {
-              onPreferencesChange({ pdfDpi: Math.round(next) })
+          value={draft ?? dpi}
+          onChange={({ currentTarget }) => {
+            setDraft(currentTarget.value)
+            if (currentTarget.validity.valid && currentTarget.value) {
+              onPreferencesChange({ pdfDpi: currentTarget.valueAsNumber })
             }
           }}
+          onBlur={() => setDraft(null)}
+          onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
         />
         <span className="pdf-dpi-unit">PPI</span>
       </div>
-      <div className="settings-row">
-        <label htmlFor="pdf-white-bg">
-          <input
-            id="pdf-white-bg"
-            type="checkbox"
-            checked={whiteBg}
-            onChange={(e) => onPreferencesChange({ pdfWhiteBg: e.target.checked })}
-          />
-          <span>{__('pdf_white_bg')}</span>
-        </label>
-      </div>
+      <Toggle
+        id="pdf-white-bg"
+        label={__('pdf_white_bg')}
+        checked={whiteBg}
+        onChange={(e) => onPreferencesChange({ pdfWhiteBg: e.target.checked })}
+      />
+      <p className="section-desc">{__('pdf_settings_desc')}</p>
     </section>
+  )
+}
+
+const tabs = [
+  {
+    id: 'general',
+    path: 'M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8 M10 2h4l.6 3 2 .9 2.6-1.3 2 3.5-2.3 2v3.8l2.3 2-2 3.5-2.6-1.3-2 .9-.6 3h-4l-.6-3-2-.9-2.6 1.3-2-3.5 2.3-2v-3.8l-2.3-2 2-3.5 2.6 1.3 2-.9Z',
+  },
+  { id: 'format_mapping', path: 'M3 10a9 9 0 0 1 17-2l1 2m0-5v5h-5M21 14a9 9 0 0 1-17 2l-1-2m0 5v-5h5' },
+  { id: 'output_options', path: 'M2 6h10m4 0h6M2 12h4m4 0h12M2 18h12m4 0h4M12 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M14 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0' },
+  { id: 'HDR', path: 'M12 7a5 5 0 1 0 0 10 5 5 0 1 0 0-10M12 1v2m0 18v2M1 12h2m18 0h2M4 4l1.6 1.6m12.8 12.8L20 20M4 20l1.6-1.6M18.4 5.6L20 4' },
+  { id: 'PDF', path: 'M5 4q0-2 2-2h7l5 5v13q0 2-2 2H7q-2 0-2-2ZM14 2v6h5M9 12h6m-6 4h6' },
+] as const
+
+type SettingsTab = typeof tabs[number]['id']
+
+function SettingsTabs({ active, select }: { active: SettingsTab, select(tab: SettingsTab): void }) {
+  return (
+    <div className="settings-tabs" role="tablist" aria-label={__('settings')}>
+      {tabs.map(({ id, path }, index) => (
+        <button
+          type="button"
+          role="tab"
+          key={id}
+          id={`tab-${id}`}
+          aria-controls="settings-panel"
+          aria-selected={active === id}
+          tabIndex={active === id ? 0 : -1}
+          onClick={() => select(id)}
+          onKeyDown={(event) => {
+            let next = index
+            switch (event.key) {
+              case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break
+              case 'ArrowRight': next = (index + 1) % tabs.length; break
+              case 'Home': next = 0; break
+              case 'End': next = tabs.length - 1; break
+              default: return
+            }
+            event.preventDefault()
+            select(tabs[next].id)
+            document.getElementById(`tab-${tabs[next].id}`)?.focus()
+          }}
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d={path} /></svg>
+          {id === 'HDR' || id === 'PDF' ? id : __(id)}
+        </button>
+      ))}
+    </div>
   )
 }
 
@@ -246,6 +307,7 @@ function Settings(props: IProps & IDispatchProps) {
   }
 
   const settings = storage.getSettings()
+  const [tab, setTab] = React.useState<SettingsTab>('general')
 
   return (
     <Modal className="settings-modal" visible={visible} onClose={onClose}>
@@ -258,170 +320,146 @@ function Settings(props: IProps & IDispatchProps) {
           style={{ paddingLeft: navigator.platform.startsWith('Mac') ? '135px' : '55px' }}
         >
           <h1>{__('settings')}</h1>
-          <button type="button" className="apply-button" onClick={handleApply}>
-            <Icon name="doneall" />
-            <span>{__('apply_existing')}</span>
-          </button>
+          {tab !== 'general' && (
+            <button type="button" className="apply-button" onClick={handleApply}>
+              <Icon name="doneall" />
+              <span>{__('apply_existing')}</span>
+            </button>
+          )}
         </header>
 
-        <section>
-          <h2>{__('format_mapping')}</h2>
-          <p className="section-desc">{__('format_mapping_desc')}</p>
-          <div className="format-grid">
-            {INPUT_EXTS.map(({ ext, label }) => (
-              <div className="settings-row" key={ext}>
-                <span className="row-label">{label}</span>
-                <TargetTypeSelect
-                  sourceExt={ext}
-                  targetExt={optionsMap[ext]?.exportExt || ext}
-                  onChange={(exportExt) => onOptionsChange(ext, {
-                    ...optionsMap[ext],
-                    exportExt,
-                  })}
+        <SettingsTabs active={tab} select={setTab} />
+        <div id="settings-panel" key={tab} role="tabpanel" aria-labelledby={`tab-${tab}`} tabIndex={0}>
+          {tab === 'general' && (
+            <>
+              <section>
+                <div className="settings-row">
+                  <span className="row-label">{__('language')}</span>
+                  <Select aria-label={__('language')} value={settings.language || 'auto'} onChange={handleLanguageChange}>
+                    <option value="auto">{__('language_auto')}</option>
+                    {LANGUAGES.map(({ code, label }) => (
+                      <option key={code} value={code}>{label}</option>
+                    ))}
+                  </Select>
+                </div>
+                <div className="settings-row">
+                  <span className="row-label">{__('concurrency')}</span>
+                  <Select
+                    aria-label={__('concurrency')}
+                    defaultValue={String(settings.concurrency || 0)}
+                    onChange={handleConcurrencyChange}
+                  >
+                    <option value="0">{__('concurrency_auto', cpuCount)}</option>
+                    {Array.from({ length: Math.max(navigator.hardwareConcurrency || 2, 4) }, (_, i) => i + 1)
+                      .map((n) => <option key={n} value={String(n)}>{n}</option>)}
+                  </Select>
+                </div>
+              </section>
+              <section>
+                <Toggle
+                  id="show-output-total"
+                  label={__('show_output_total')}
+                  checked={preferences.showOutputTotal}
+                  onChange={(e) => onPreferencesChange({ showOutputTotal: e.target.checked })}
                 />
+                <ConfigToggle configKey="checkupdate" label={__('check_update')} />
+              </section>
+              <footer>
+                <button
+                  type="button"
+                  className="app-version"
+                  onClick={() => imagineAPI.ipcSend('about' as never, 1 as never)}
+                >
+                  Imagine+ v
+                  {pkg.version}
+                </button>
+              </footer>
+            </>
+          )}
+          {tab === 'format_mapping' && (
+            <section>
+              <p className="section-desc">{__('format_mapping_desc')}</p>
+              <div className="format-grid">
+                {INPUT_EXTS.map(({ ext, label }) => (
+                  <div className="settings-row" key={ext}>
+                    <span className={`row-label format-${ext}`}>{label}</span>
+                    <span aria-hidden="true">→</span>
+                    <Select
+                      aria-label={label}
+                      value={optionsMap[ext].exportExt || ext}
+                      onChange={(e) => onOptionsChange(ext, {
+                        ...optionsMap[ext],
+                        exportExt: e.target.value as SupportedExt,
+                      })}
+                    >
+                      {OUTPUT_EXTS.map((target) => (
+                        <option key={target.ext} value={target.ext}>{target.label}</option>
+                      ))}
+                    </Select>
+                  </div>
+                ))}
               </div>
-            ))}
-          </div>
-        </section>
-
-        <section>
-          <h2>{__('output_options')}</h2>
-          <p className="section-desc">{__('output_options_desc')}</p>
-          <div className="settings-row">
-            <label htmlFor="quality-matrix-enabled">
-              <input
-                id="quality-matrix-enabled"
-                type="checkbox"
-                checked={preferences.matrixEnabled}
-                onChange={(e) => onPreferencesChange({ matrixEnabled: e.target.checked })}
-              />
-              {__('quality_matrix')}
-            </label>
-          </div>
-          {preferences.matrixEnabled ? (
-            <QualityMatrixTable
+            </section>
+          )}
+          {tab === 'output_options' && (
+            <>
+              <section>
+                <Toggle
+                  id="quality-matrix-enabled"
+                  label={__('quality_matrix')}
+                  checked={preferences.matrixEnabled}
+                  onChange={(e) => onPreferencesChange({ matrixEnabled: e.target.checked })}
+                />
+                {preferences.matrixEnabled ? (
+                  <QualityMatrixTable
+                    preferences={preferences}
+                    optionsMap={optionsMap}
+                    onPreferencesChange={onPreferencesChange}
+                  />
+                ) : OUTPUT_EXTS.map(({ ext, label }) => (
+                  <div className="settings-row" key={ext}>
+                    <span className={`row-label format-${ext}`}>{label}</span>
+                    <ImageOptions
+                      precision
+                      ext={ext}
+                      options={optionsMap[ext]}
+                      onChange={(options) => onOptionsChange(ext, options)}
+                    />
+                  </div>
+                ))}
+              </section>
+              <section>
+                <ConfigToggle configKey="keepmeta" label={__('keep_metadata')} />
+                <ConfigToggle configKey="progressive" label={__('progressive_enc')} />
+              </section>
+            </>
+          )}
+          {tab === 'HDR' && (
+            <>
+              <section>
+                <HDRMappingPicker
+                  vivid={preferences.vividHdr ?? false}
+                  onChange={(vividHdr) => onPreferencesChange({ vividHdr })}
+                />
+              </section>
+              <section>
+                <Toggle
+                  id="hdr-preview"
+                  label={__('hdr_preview')}
+                  checked={preferences.hdrPreview ?? true}
+                  onChange={(e) => onPreferencesChange({ hdrPreview: e.target.checked })}
+                />
+                <ConfigToggle configKey="keep10bit" label={__('keep_10bit')} />
+              </section>
+            </>
+          )}
+          {tab === 'PDF' && (
+            <PdfSettingsSection
               preferences={preferences}
-              optionsMap={optionsMap}
               onPreferencesChange={onPreferencesChange}
             />
-          ) : OUTPUT_EXTS.map(({ ext, label }) => (
-            <div className="settings-row" key={ext}>
-              <span className="row-label">{label}</span>
-              <ImageOptions
-                precision
-                ext={ext}
-                options={optionsMap[ext]}
-                onChange={(options) => onOptionsChange(ext, options)}
-              />
-            </div>
-          ))}
-        </section>
-
-        <PdfSettingsSection
-          preferences={preferences}
-          onPreferencesChange={onPreferencesChange}
-        />
-
-        <section>
-          <h2>{__('general')}</h2>
-          <div className="settings-row">
-            <label htmlFor="show-output-total">
-              <input
-                id="show-output-total"
-                type="checkbox"
-                checked={preferences.showOutputTotal}
-                onChange={(e) => onPreferencesChange({ showOutputTotal: e.target.checked })}
-              />
-              {__('show_output_total')}
-            </label>
-          </div>
-          <div className="settings-row">
-            <label>
-              <input
-                type="checkbox"
-                defaultChecked={storeget('keepmeta', true)}
-                onChange={(e) => storeset('keepmeta', e.target.checked)}
-              />
-              <span>{__('keep_metadata')}</span>
-            </label>
-          </div>
-          <div className="settings-row">
-            <label>
-              <input
-                type="checkbox"
-                defaultChecked={storeget('progressive', true)}
-                onChange={(e) => storeset('progressive', e.target.checked)}
-              />
-              <span>{__('progressive_enc')}</span>
-            </label>
-          </div>
-          <div className="settings-row">
-            <label htmlFor="keep-10bit">
-              <input
-                id="keep-10bit"
-                type="checkbox"
-                defaultChecked={storeget('keep10bit', true)}
-                onChange={(e) => storeset('keep10bit', e.target.checked)}
-              />
-              <span>{__('keep_10bit')}</span>
-            </label>
-          </div>
-          <HDRMappingPicker
-            vivid={preferences.vividHdr ?? false}
-            onChange={(vividHdr) => onPreferencesChange({ vividHdr })}
-          />
-          <div className="settings-row">
-            <label htmlFor="hdr-preview">
-              <input
-                id="hdr-preview"
-                type="checkbox"
-                checked={preferences.hdrPreview ?? true}
-                onChange={(e) => onPreferencesChange({ hdrPreview: e.target.checked })}
-              />
-              <span>{__('hdr_preview')}</span>
-            </label>
-          </div>
-          <div className="settings-row">
-            <label>
-              <input
-                type="checkbox"
-                defaultChecked={storeget('checkupdate', true)}
-                onChange={(e) => storeset('checkupdate', e.target.checked)}
-              />
-              <span>{__('check_update')}</span>
-            </label>
-          </div>
-          <div className="settings-row">
-            <span className="row-label">{__('language')}</span>
-            <Select value={settings.language || 'auto'} onChange={handleLanguageChange}>
-              <option value="auto">{__('language_auto')}</option>
-              {LANGUAGES.map(({ code, label }) => (
-                <option key={code} value={code}>{label}</option>
-              ))}
-            </Select>
-          </div>
-          <div className="settings-row">
-            <span className="row-label">{__('concurrency')}</span>
-            <Select
-              value={String(settings.concurrency || 0)}
-              onChange={handleConcurrencyChange}
-            >
-              <option value="0">{__('concurrency_auto', cpuCount)}</option>
-              {Array.from({ length: Math.max(navigator.hardwareConcurrency || 2, 4) }, (_, i) => i + 1)
-                .map((n) => <option key={n} value={String(n)}>{n}</option>)}
-            </Select>
-          </div>
-        </section>
-
-        <footer>
-          <span
-            className="app-version"
-            onClick={() => imagineAPI.ipcSend('about' as never, 1 as never)}
-          >
-            Imagine v
-            {pkg.version}
-          </span>
-        </footer>
+          )}
+        </div>
       </div>
     </Modal>
   )

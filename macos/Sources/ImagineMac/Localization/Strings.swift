@@ -65,7 +65,7 @@ struct L10n: Sendable {
     var filesLabel: String { t("files", "张图片") }
     var processingProgress: String { t("Processing", "处理中") }
     var generalTab: String { t("General", "通用") }
-    var formatsTab: String { t("Compression", "压缩设置") }
+    var formatsTab: String { t("Default Formats", "默认格式") }
     var languageLabel: String { t("Language", "界面语言") }
     var closeBehaviorLabel: String { t("When Closing Window", "点击关闭按钮时") }
     var closeBehaviorQuit: String { t("Quit Application", "退出程序") }
@@ -96,14 +96,13 @@ struct L10n: Sendable {
     var downloadUpdate: String { t("Download Update", "前往下载") }
     var remindLater: String { t("Later", "稍后提醒") }
     var simulatedTag: String { t("Simulated Preview", "模拟预览") }
-    var formatMappingTitle: String { t("Format Conversion", "格式转换") }
     var formatMappingDesc: String {
         t(
             "Default output format for each input type. Animated inputs keep animation when exporting to GIF, PNG, WebP or AVIF.",
             "每种输入格式默认转换到的输出格式。动图导出为 GIF、PNG、WebP 或 AVIF 可保留动画。"
         )
     }
-    var outputParamsTitle: String { t("Output Parameters", "输出压缩参数") }
+    var outputParamsTitle: String { t("Output", "输出参数") }
     var qualityMatrixToggle: String { t("Set quality by input → output format (Matrix Mode)", "按输入和输出格式设置质量（矩阵模式）") }
     var qualityMatrixHint: String {
         t(
@@ -114,7 +113,7 @@ struct L10n: Sendable {
     var inputFormatCol: String { t("Input", "输入格式") }
     var clearMatrix: String { t("Clear Matrix", "清空矩阵") }
     var applyDefaultsToAll: String { t("Apply Defaults to Existing Tasks", "将默认参数应用到当前列表") }
-    var restoreFactory: String { t("Reset Defaults", "恢复出厂默认") }
+    var restoreFactory: String { t("Reset This Tab", "恢复本页默认值") }
     var targetFormat: String { t("Output Format", "目标格式") }
     var unsavedQuitTitle: String { t("Unsaved Optimized Images", "有未保存的压缩图片") }
     var unsavedQuitMessage: String {
@@ -129,11 +128,12 @@ struct L10n: Sendable {
     var back: String { t("Back", "返回") }
     var fitToView: String { t("Fit", "适应") }
     var actualSize: String { t("1:1", "1:1") }
-    var pdfSettingsTitle: String { t("PDF", "PDF") }
+    var pdfSettingsTitle: String { t("PDF page rendering", "PDF 页面渲染") }
+    var pdfRange: String { t("Custom resolution (36–600 PPI)", "自定义分辨率（36–600 PPI）") }
     var pdfSettingsDesc: String {
         t(
-            "Default rasterization options when importing PDF pages. Click apply below to re-render existing PDF tasks.",
-            "导入 PDF 页面时的默认光栅化参数。修改后点击下方应用按钮即可重新渲染现有 PDF 任务。"
+            "Higher resolutions capture more detail and use more memory. Apply defaults below to reprocess the current list.",
+            "分辨率越高，细节越丰富，内存占用也越大。点击下方应用按钮可重新处理当前列表。"
         )
     }
     var pdfDpiLabel: String { t("Render Resolution", "渲染分辨率") }

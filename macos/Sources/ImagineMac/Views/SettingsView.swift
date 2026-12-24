@@ -7,17 +7,28 @@ struct SettingsView: View {
 
     var body: some View {
         TabView {
-            GeneralSettingsTab()
-                .tabItem {
-                    Label(l10n.generalTab, systemImage: "gearshape")
-                }
-
-            CompressionSettingsTab()
-                .tabItem {
-                    Label(l10n.formatsTab, systemImage: "slider.horizontal.3")
-                }
+            Tab(l10n.generalTab, systemImage: "gearshape") {
+                GeneralSettingsTab()
+                    .frame(height: 320)
+            }
+            Tab(l10n.formatsTab, systemImage: "arrow.triangle.2.circlepath") {
+                FormatSettingsTab()
+                    .frame(height: 350)
+            }
+            Tab(l10n.outputParamsTitle, systemImage: "slider.horizontal.3") {
+                OutputSettingsTab()
+                    .frame(height: store.preferences.matrixEnabled ? 550 : 450)
+            }
+            Tab("HDR", systemImage: "sun.max") {
+                HDRSettingsTab()
+                    .frame(height: 334)
+            }
+            Tab("PDF", systemImage: "doc.richtext") {
+                PDFSettingsTab()
+                    .frame(height: 294)
+            }
         }
-        .frame(width: 650, height: 530)
+        .frame(width: 650)
     }
 }
 
@@ -54,28 +65,6 @@ private struct GeneralSettingsTab: View {
             }
 
             Section {
-                Toggle(l10n.keepMetadataLabel, isOn: $store.preferences.keepMetadata)
-                    .onChange(of: store.preferences.keepMetadata) { _, _ in
-                        store.reoptimizeAllForGlobalSettings()
-                    }
-
-                Toggle(l10n.progressiveLabel, isOn: $store.preferences.progressive)
-                    .onChange(of: store.preferences.progressive) { _, _ in
-                        store.reoptimizeAllForGlobalSettings()
-                    }
-
-                Toggle(l10n.keep10bitLabel, isOn: $store.preferences.keep10bit)
-                    .onChange(of: store.preferences.keep10bit) { _, _ in
-                        store.reoptimizeAllForGlobalSettings()
-                    }
-
-                HDRMappingPicker(vivid: $store.preferences.vividHdr, l10n: l10n)
-                    .onChange(of: store.preferences.vividHdr) { _, _ in
-                        store.reoptimizeSDRExports()
-                    }
-
-                Toggle(l10n.hdrPreviewLabel, isOn: $store.preferences.hdrPreview)
-
                 Toggle(l10n.showSummaryLabel, isOn: $store.preferences.showOutputTotal)
 
                 Toggle(l10n.checkUpdatesOnLaunch, isOn: $store.preferences.checkUpdates)
@@ -132,162 +121,210 @@ private struct GeneralSettingsTab: View {
     }
 }
 
-// MARK: - Compression Settings (Format Mapping + Standard / Matrix Output Options)
-
-private struct CompressionSettingsTab: View {
+private struct FormatSettingsTab: View {
     @Environment(AppStore.self) private var store
-
     private var l10n: L10n { store.l10n }
 
-    private let mappingColumns = [
-        GridItem(.flexible(), spacing: 16),
-        GridItem(.flexible(), spacing: 16),
-    ]
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    Text(l10n.formatMappingDesc)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 16), GridItem(.flexible())], spacing: 10) {
+                        ForEach(SupportedExt.allCases) { source in
+                            FormatMappingRow(sourceExt: source)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+            .formStyle(.grouped)
+
+            DefaultsBar {
+                for ext in SupportedExt.allCases {
+                    var options = store.preferences.defaults(for: ext)
+                    options.exportExt = OptimizeOptions.factoryDefault(for: ext).exportExt
+                    store.preferences.setDefaults(options, for: ext)
+                }
+            }
+        }
+    }
+}
+
+private struct OutputSettingsTab: View {
+    @Environment(AppStore.self) private var store
+    private var l10n: L10n { store.l10n }
 
     var body: some View {
         @Bindable var store = store
-
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    // Section 1: Input -> Output Format Mapping
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(l10n.formatMappingDesc)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+            Form {
+                Section {
+                    Toggle(l10n.qualityMatrixToggle, isOn: $store.preferences.matrixEnabled)
 
-                            LazyVGrid(columns: mappingColumns, spacing: 10) {
-                                ForEach(SupportedExt.allCases) { source in
-                                    FormatMappingRow(sourceExt: source)
-                                }
-                            }
+                    if store.preferences.matrixEnabled {
+                        QualityMatrixGrid()
+                        if !store.preferences.qualityMatrix.isEmpty {
+                            Button(l10n.clearMatrix) { store.preferences.qualityMatrix.removeAll() }
                         }
-                        .padding(6)
-                    } label: {
-                        Text(l10n.formatMappingTitle)
-                            .font(.headline)
-                    }
-
-                    // Section 2: Output Parameters (Standard per-format sliders OR Input×Output Matrix)
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
-                                Toggle(l10n.qualityMatrixToggle, isOn: $store.preferences.matrixEnabled)
-                                    .toggleStyle(.switch)
-                                    .controlSize(.small)
-
-                                Spacer()
-
-                                if store.preferences.matrixEnabled && !store.preferences.qualityMatrix.isEmpty {
-                                    Button(l10n.clearMatrix) {
-                                        store.preferences.qualityMatrix.removeAll()
-                                    }
-                                    .controlSize(.small)
-                                }
-                            }
-
-                            Divider()
-
-                            if store.preferences.matrixEnabled {
-                                QualityMatrixGrid()
-                            } else {
-                                VStack(spacing: 10) {
-                                    ForEach(SupportedExt.exportable) { ext in
-                                        OutputQualityRow(targetExt: ext)
-                                    }
-                                }
-                            }
+                    } else {
+                        ForEach(SupportedExt.exportable) { ext in
+                            OutputQualityRow(targetExt: ext)
                         }
-                        .padding(6)
-                    } label: {
-                        Text(l10n.outputParamsTitle)
-                            .font(.headline)
-                    }
-                    // Section 3: PDF Rasterization Options
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(l10n.pdfSettingsDesc)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-
-                            HStack(spacing: 12) {
-                                Text(l10n.pdfDpiLabel)
-                                    .font(.system(size: 12.5))
-
-                                Spacer()
-
-                                Picker("", selection: Binding(
-                                    get: { [72, 150, 300].contains(store.preferences.pdfDpi) ? store.preferences.pdfDpi : 0 },
-                                    set: { val in
-                                        if val > 0 {
-                                            store.preferences.pdfDpi = val
-                                        } else if [72, 150, 300].contains(store.preferences.pdfDpi) {
-                                            store.preferences.pdfDpi = 200
-                                        }
-                                    }
-                                )) {
-                                    Text("72 PPI").tag(72)
-                                    Text("150 PPI").tag(150)
-                                    Text("300 PPI").tag(300)
-                                    Text(l10n.pdfDpiCustom).tag(0)
-                                }
-                                .labelsHidden()
-                                .controlSize(.small)
-                                .frame(width: 110)
-
-                                TextField("150", value: $store.preferences.pdfDpi, format: .number)
-                                    .textFieldStyle(.roundedBorder)
-                                    .controlSize(.small)
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(width: 62)
-                                    .onChange(of: store.preferences.pdfDpi) { _, newVal in
-                                        let clamped = min(max(newVal, 36), 600)
-                                        if clamped != newVal {
-                                            store.preferences.pdfDpi = clamped
-                                        }
-                                    }
-
-                                Text("PPI")
-                                    .font(.system(size: 11.5))
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            Toggle(l10n.pdfWhiteBgLabel, isOn: $store.preferences.pdfWhiteBg)
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
-                        }
-                        .padding(6)
-                    } label: {
-                        Text(l10n.pdfSettingsTitle)
-                            .font(.headline)
                     }
                 }
-                .padding(16)
+                Section {
+                    Toggle(l10n.keepMetadataLabel, isOn: $store.preferences.keepMetadata)
+                        .onChange(of: store.preferences.keepMetadata) { _, _ in
+                            store.reoptimizeAllForGlobalSettings()
+                        }
+
+                    Toggle(l10n.progressiveLabel, isOn: $store.preferences.progressive)
+                        .onChange(of: store.preferences.progressive) { _, _ in
+                            store.reoptimizeAllForGlobalSettings()
+                        }
+                }
             }
+            .formStyle(.grouped)
 
-            Divider()
-
-            HStack {
-                Button(l10n.restoreFactory) {
-                    store.preferences.defaultOptions = AppPreferences.factoryDefaultOptions()
-                    store.preferences.qualityMatrix.removeAll()
-                    store.preferences.matrixEnabled = false
-                    store.preferences.pdfDpi = 150
-                    store.preferences.pdfWhiteBg = true
+            DefaultsBar {
+                for ext in SupportedExt.exportable {
+                    let defaults = OptimizeOptions.factoryDefault(for: ext)
+                    var options = store.preferences.defaults(for: ext)
+                    options.color = defaults.color
+                    options.quality = defaults.quality
+                    store.preferences.setDefaults(options, for: ext)
                 }
-
-                Spacer()
-
-                Button(l10n.applyDefaultsToAll) {
-                    store.applyDefaultsToAllTasks()
-                }
-                .buttonStyle(.glassProminent)
-                .disabled(store.tasks.isEmpty)
+                store.preferences.qualityMatrix.removeAll()
+                store.preferences.matrixEnabled = false
+                store.preferences.keepMetadata = true
+                store.preferences.progressive = true
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
         }
+    }
+}
+
+private struct HDRSettingsTab: View {
+    @Environment(AppStore.self) private var store
+    private var l10n: L10n { store.l10n }
+
+    var body: some View {
+        @Bindable var store = store
+        Form {
+            Section {
+                HDRMappingPicker(vivid: $store.preferences.vividHdr, l10n: l10n)
+                    .onChange(of: store.preferences.vividHdr) { _, _ in
+                        store.reoptimizeSDRExports()
+                    }
+            }
+
+            Section {
+                Toggle(l10n.hdrPreviewLabel, isOn: $store.preferences.hdrPreview)
+                Toggle(l10n.keep10bitLabel, isOn: $store.preferences.keep10bit)
+                    .onChange(of: store.preferences.keep10bit) { _, _ in
+                        store.reoptimizeAllForGlobalSettings()
+                    }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct PDFSettingsTab: View {
+    @Environment(AppStore.self) private var store
+    private var l10n: L10n { store.l10n }
+    private let presets = [72, 150, 300]
+    @State private var draft: String?
+    @FocusState private var editing: Bool
+
+    // Accept partial input without losing a valid edit when the user switches tabs.
+    private var resolution: Binding<String> {
+        Binding(
+            get: { draft ?? String(store.preferences.pdfDpi) },
+            set: { text in
+                draft = text
+                if let value = Int(text), (36...600).contains(value) {
+                    store.preferences.pdfDpi = value
+                }
+            }
+        )
+    }
+
+    var body: some View {
+        @Bindable var store = store
+        let dpi = store.preferences.pdfDpi
+        VStack(spacing: 0) {
+            Form {
+                Section {
+                    Picker(l10n.pdfDpiLabel, selection: Binding(
+                        get: { presets.contains(dpi) ? dpi : 0 },
+                        set: { value in
+                            draft = nil
+                            if value == 0 {
+                                if presets.contains(dpi) { store.preferences.pdfDpi = 200 }
+                                editing = true
+                            } else {
+                                store.preferences.pdfDpi = value
+                            }
+                        }
+                    )) {
+                        ForEach(presets, id: \.self) { Text("\($0) PPI").tag($0) }
+                        Text(l10n.pdfDpiCustom).tag(0)
+                    }
+                    .pickerStyle(.segmented)
+                    LabeledContent(l10n.pdfRange) {
+                        TextField(l10n.pdfDpiLabel, text: resolution)
+                            .labelsHidden()
+                            .textFieldStyle(.roundedBorder)
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 70)
+                            .focused($editing)
+                            .onChange(of: editing) { _, focused in
+                                if !focused { draft = nil }
+                            }
+                            .onSubmit { draft = nil }
+                            .onDisappear { draft = nil }
+                        Text("PPI").foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text(l10n.pdfSettingsTitle)
+                } footer: {
+                    Text(l10n.pdfSettingsDesc)
+                }
+                Section {
+                    Toggle(l10n.pdfWhiteBgLabel, isOn: $store.preferences.pdfWhiteBg)
+                }
+            }
+            .formStyle(.grouped)
+
+            DefaultsBar {
+                draft = nil
+                store.preferences.pdfDpi = 150
+                store.preferences.pdfWhiteBg = true
+            }
+        }
+    }
+}
+
+private struct DefaultsBar: View {
+    @Environment(AppStore.self) private var store
+    let reset: () -> Void
+
+    var body: some View {
+        Divider()
+        HStack {
+            Button(store.l10n.restoreFactory, action: reset)
+            Spacer()
+            Button(store.l10n.applyDefaultsToAll) {
+                store.applyDefaultsToAllTasks()
+            }
+            .buttonStyle(.glassProminent)
+            .disabled(store.tasks.isEmpty)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
     }
 }
 
@@ -319,7 +356,7 @@ private struct FormatMappingRow: View {
 
             Spacer()
 
-            Picker("", selection: Binding(
+            Picker(sourceExt.displayName, selection: Binding(
                 get: { targetExt },
                 set: { newTarget in
                     var updated = store.preferences.defaults(for: sourceExt)
@@ -480,7 +517,8 @@ private struct MatrixCellField: View {
     }
 
     var body: some View {
-        TextField("\(fallbackValue)", text: $text)
+        TextField("\(source.displayName) → \(target.displayName)", text: $text, prompt: Text("\(fallbackValue)"))
+            .labelsHidden()
             .textFieldStyle(.roundedBorder)
             .controlSize(.small)
             .multilineTextAlignment(.center)
