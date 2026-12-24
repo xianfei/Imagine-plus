@@ -668,9 +668,7 @@ fn encode_prepared(
             data,
             ..
         } => match output {
-            "avif" => {
-                encode_avif_still_10bit(*width, *height, data, options.quality.unwrap_or(50), meta)
-            }
+            "avif" => encode_avif_still_10bit(*width, *height, data, options.avif_quality(), meta),
             "heic" => crate::heic::encode_10bit(
                 *width,
                 *height,
@@ -732,7 +730,7 @@ fn encode_rgba(
             metadata::embed(bytes, meta)
         }
         "avif" => {
-            let quality = options.quality.unwrap_or(50);
+            let quality = options.avif_quality();
             codecs::encode_avif(rgba, quality, meta.exif.as_deref())?
         }
         other => {
@@ -960,6 +958,14 @@ mod tests {
         // palette PNG: color type 3 at byte 25 of the IHDR
         assert_eq!(bytes[25], 3, "expected indexed-color PNG");
         assert!(out.size < src.size, "quantized PNG should shrink");
+    }
+
+    #[test]
+    fn avif_quality_keeps_explicit_overrides() {
+        let mut options = OptimizeOptions::default();
+        assert_eq!(options.avif_quality(), 70);
+        options.quality = Some(50);
+        assert_eq!(options.avif_quality(), 50);
     }
 
     #[test]

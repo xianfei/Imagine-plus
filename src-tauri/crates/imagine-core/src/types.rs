@@ -79,6 +79,12 @@ pub struct OptimizeOptions {
     pub vivid_hdr: Option<bool>,
 }
 
+impl OptimizeOptions {
+    pub(crate) fn avif_quality(&self) -> u8 {
+        self.quality.unwrap_or(70)
+    }
+}
+
 /// Mirror of `IBackendState`, extended with localized menu labels so the
 /// backend does not have to duplicate the frontend locale files.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

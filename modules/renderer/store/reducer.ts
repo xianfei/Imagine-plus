@@ -41,7 +41,7 @@ export const createOptimizeOptions = (ext: SupportedExt) => {
 
     case SupportedExt.avif:
       Object.assign(optimizeOptions, {
-        quality: 50,
+        quality: 70,
       })
       break
 

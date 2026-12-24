@@ -396,7 +396,7 @@ private struct OutputQualityRow: View {
                 if isPalette {
                     return Double(current.color ?? 128)
                 } else {
-                    return Double(current.quality ?? (targetExt == .avif ? 50 : 80))
+                    return Double(current.quality ?? targetExt.defaultQuality)
                 }
             },
             set: { newVal in
@@ -509,7 +509,7 @@ private struct MatrixCellField: View {
         let def = store.preferences.defaults(for: target)
         return target.usesPalette
             ? (def.color ?? 128)
-            : (def.quality ?? (target == .avif ? 50 : 80))
+            : (def.quality ?? target.defaultQuality)
     }
 
     private var storedValue: Int? {

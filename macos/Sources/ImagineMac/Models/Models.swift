@@ -36,6 +36,8 @@ enum SupportedExt: String, Codable, CaseIterable, Identifiable, Sendable {
         self == .png || self == .gif
     }
 
+    var defaultQuality: Int { self == .avif ? 70 : 80 }
+
     var supportsAnimation: Bool {
         self == .png || self == .gif || self == .webp || self == .avif
     }
@@ -152,10 +154,8 @@ struct OptimizeOptions: Codable, Equatable, Sendable {
 
     static func factoryDefault(for ext: SupportedExt) -> OptimizeOptions {
         switch ext {
-        case .jpg, .webp, .heic:
-            return OptimizeOptions(quality: 80, exportExt: ext)
-        case .avif:
-            return OptimizeOptions(quality: 50, exportExt: ext)
+        case .jpg, .webp, .heic, .avif:
+            return OptimizeOptions(quality: ext.defaultQuality, exportExt: ext)
         case .png, .gif:
             return OptimizeOptions(color: 128, exportExt: ext)
         case .bmp:

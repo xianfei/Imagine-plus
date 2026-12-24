@@ -347,7 +347,7 @@ test('set globalOptions', () => {
     },
 
     avif: {
-      quality: 50,
+      quality: 70,
       exportExt: SupportedExt.avif,
     },
 

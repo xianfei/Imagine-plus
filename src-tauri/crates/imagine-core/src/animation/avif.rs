@@ -289,7 +289,7 @@ pub(super) fn encode(
         let enc = &mut *encoder.as_ptr();
         enc.maxThreads = threads();
         enc.speed = 6;
-        enc.quality = i32::from(options.quality.unwrap_or(50).min(100));
+        enc.quality = i32::from(options.avif_quality().min(100));
         enc.qualityAlpha = 100;
         enc.timescale = TIMESCALE;
         enc.repetitionCount = (i64::from(animation.plays) - 1).try_into()?;

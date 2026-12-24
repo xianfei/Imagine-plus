@@ -30,7 +30,7 @@ struct TaskCardView: View {
         if isPalette {
             return Double(task.options.color ?? 128)
         } else {
-            return Double(task.options.quality ?? (exportExt == .avif ? 50 : 80))
+            return Double(task.options.quality ?? exportExt.defaultQuality)
         }
     }
 

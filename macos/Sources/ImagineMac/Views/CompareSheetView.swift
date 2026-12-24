@@ -50,7 +50,7 @@ struct CompareSheetView: View {
     private var currentMetricValue: Double {
         isPalette
             ? Double(task.options.color ?? 128)
-            : Double(task.options.quality ?? (exportExt == .avif ? 50 : 80))
+            : Double(task.options.quality ?? exportExt.defaultQuality)
     }
 
     var body: some View {
