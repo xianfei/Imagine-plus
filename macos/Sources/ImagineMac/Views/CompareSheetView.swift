@@ -81,6 +81,9 @@ struct CompareSheetView: View {
                 }
             }
 
+            // The split clip and drag gestures use physical image coordinates.
+            .environment(\.layoutDirection, .leftToRight)
+
             // Floating Liquid Glass top bar + bottom dock
             VStack {
                 topBar

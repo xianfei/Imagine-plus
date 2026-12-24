@@ -99,7 +99,7 @@ struct ResizePopoverView: View {
             }
         }
         .padding(16)
-        .frame(width: 310)
+        .frame(minWidth: 310)
         .onAppear {
             mode = store.resizeOptions.mode
             values[store.resizeOptions.mode] = store.resizeOptions.value

@@ -47,7 +47,7 @@ private struct GeneralSettingsTab: View {
             Section {
                 Picker(l10n.languageLabel, selection: $store.preferences.language) {
                     ForEach(AppLanguage.allCases) { lang in
-                        Text(lang.label).tag(lang)
+                        Text(lang.label(in: l10n)).tag(lang)
                     }
                 }
 
@@ -350,7 +350,7 @@ private struct FormatMappingRow: View {
                 .font(.system(size: 12.5, weight: .semibold, design: .rounded))
                 .frame(width: 44, alignment: .leading)
 
-            Image(systemName: "arrow.right")
+            Image(systemName: "arrow.forward")
                 .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.tertiary)
 
@@ -431,7 +431,7 @@ private struct OutputQualityRow: View {
             Text(isPalette ? "\(Int(metricValue.wrappedValue)) \(store.l10n.colors)" : "\(Int(metricValue.wrappedValue))%")
                 .font(.system(size: 11.5, design: .monospaced))
                 .foregroundStyle(.secondary)
-                .frame(width: 66, alignment: .trailing)
+                .frame(width: 104, alignment: .trailing)
         }
     }
 }

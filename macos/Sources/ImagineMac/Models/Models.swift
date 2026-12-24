@@ -231,20 +231,70 @@ enum SaveType: String, Codable, Sendable {
 }
 
 enum AppLanguage: String, CaseIterable, Identifiable, Codable, Sendable {
-    case auto
-    case en
+    case auto, en
     case zhCN = "zh-CN"
+    case es, fr, de, it, nl, pl, ru, sv, hr, sr, ar, fa
 
     var id: String { rawValue }
 
-    var label: String {
+    static func preferred(in identifiers: [String]) -> Self {
+        for identifier in identifiers {
+            let code = Locale(identifier: identifier).language.languageCode?.identifier
+            if code == "zh" { return .zhCN }
+            if let code, let language = Self(rawValue: code), language != .auto { return language }
+        }
+        return .en
+    }
+
+    private static let systemLanguage = preferred(in: Locale.preferredLanguages)
+
+    var resolved: Self {
+        self == .auto ? Self.systemLanguage : self
+    }
+
+    var isRTL: Bool { self == .ar || self == .fa }
+
+    var strings: L10n {
         switch self {
-        case .auto: return "System / 跟随系统"
+        case .auto: return resolved.strings
+        case .en: return .en
+        case .zhCN: return .zhCN
+        case .es: return .es
+        case .fr: return .fr
+        case .de: return .de
+        case .it: return .it
+        case .nl: return .nl
+        case .pl: return .pl
+        case .ru: return .ru
+        case .sv: return .sv
+        case .hr: return .hr
+        case .sr: return .sr
+        case .ar: return .ar
+        case .fa: return .fa
+        }
+    }
+
+    func label(in l10n: L10n) -> String {
+        switch self {
+        case .auto: return l10n.systemLanguage
         case .en: return "English"
         case .zhCN: return "简体中文"
+        case .es: return "Español"
+        case .fr: return "Français"
+        case .de: return "Deutsch"
+        case .it: return "Italiano"
+        case .nl: return "Nederlands"
+        case .pl: return "Polski"
+        case .ru: return "Русский"
+        case .sv: return "Svenska"
+        case .hr: return "Hrvatski"
+        case .sr: return "Српски"
+        case .ar: return "العربية"
+        case .fa: return "فارسی"
         }
     }
 }
+
 
 enum CloseButtonBehavior: String, CaseIterable, Identifiable, Codable, Sendable {
     case quitApp

@@ -253,7 +253,7 @@ struct TaskCardView: View {
                     .background(badgeSurfaceColor, in: Capsule())
             }
             .buttonStyle(.plain)
-            .help(task.errorMessage ?? "Optimization failed")
+            .help(task.errorMessage ?? l10n.optimizationFailed)
         }
     }
 

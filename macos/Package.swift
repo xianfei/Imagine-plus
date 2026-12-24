@@ -14,6 +14,7 @@ let package = Package(
         .executable(name: "ImagineMac", targets: ["ImagineMac"]),
     ],
     targets: [
+        .testTarget(name: "ImagineMacTests", dependencies: ["ImagineMac"]),
         .target(
             name: "CImagineFFI",
             path: "Sources/CImagineFFI",

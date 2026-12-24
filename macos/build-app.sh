@@ -94,6 +94,13 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
 <dict>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string><string>zh-Hans</string><string>es</string><string>fr</string>
+        <string>de</string><string>it</string><string>nl</string><string>pl</string>
+        <string>ru</string><string>sv</string><string>hr</string><string>sr</string>
+        <string>ar</string><string>fa</string>
+    </array>
     <key>CFBundleDisplayName</key>
     <string>Imagine+</string>
     <key>CFBundleExecutable</key>

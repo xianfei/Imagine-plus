@@ -49,7 +49,7 @@ final class AppStore {
     @ObservationIgnored private static let preferencesKey = "imagine.mac.preferences.v1"
 
     var l10n: L10n {
-        L10n(language: preferences.language)
+        preferences.language.strings
     }
 
     var activeCompareTask: TaskItem? {
@@ -342,7 +342,7 @@ final class AppStore {
             markForReoptimize(at: idx, scheduleNow: false)
         }
         schedulePendingJobs()
-        showToast(l10n.t("Applied defaults to all tasks", "已将默认参数应用到全部任务"))
+        showToast(l10n.defaultsApplied)
     }
 
     private func usesSDRMapping(_ task: TaskItem) -> Bool {
@@ -496,12 +496,7 @@ final class AppStore {
                 if let directory {
                     NSWorkspace.shared.open(directory)
                 }
-                showToast(
-                    l10n.t(
-                        "Saved \(savedIDs.count) image\(savedIDs.count == 1 ? "" : "s")",
-                        "已保存 \(savedIDs.count) 张图片"
-                    )
-                )
+                showToast("\(l10n.savedLabel) · \(savedIDs.count)")
             } catch {
                 showToast(error.localizedDescription)
             }
@@ -547,7 +542,7 @@ final class AppStore {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
-                let errMsg = l10n.t("Unable to check for updates", "暂时无法检查更新")
+                let errMsg = l10n.updateFailed
                 updateCheckStatus = .failed(errMsg)
                 if source == .menu {
                     presentUpdateAlert(title: errMsg, message: "")
@@ -587,15 +582,12 @@ final class AppStore {
                 if source == .menu {
                     presentUpdateAlert(
                         title: l10n.upToDateToast,
-                        message: l10n.t(
-                            "Imagine+ v\(UpdateInfo.currentAppVersion) is currently the newest version available.",
-                            "Imagine+ v\(UpdateInfo.currentAppVersion) 已经是当前最新版本。"
-                        )
+                        message: "Imagine+ v\(UpdateInfo.currentAppVersion)"
                     )
                 }
             }
         } catch {
-            let errMsg = l10n.t("Check failed, please try again later", "检查更新失败，请稍后重试")
+            let errMsg = l10n.updateFailed
             updateCheckStatus = .failed(errMsg)
             if source == .menu {
                 presentUpdateAlert(title: errMsg, message: error.localizedDescription)
@@ -613,7 +605,7 @@ final class AppStore {
     }
 
     func simulateUpdate(presentSheet: Bool = true) {
-        let notes = l10n.isChinese
+        let notes = preferences.language.resolved == .zhCN
             ? """
             • 全新 macOS 原生 SwiftUI 界面，全面采用 Liquid Glass 液态玻璃设计语言
             • 复用高性能 Rust 压缩核心（MozJPEG / ImageQuant / WebP / AVIF / HEIC）

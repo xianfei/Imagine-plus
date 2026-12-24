@@ -55,10 +55,14 @@ struct ImagineMacApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @State private var store = AppStore.shared
 
+    private var language: AppLanguage { store.preferences.language.resolved }
+
     var body: some Scene {
         WindowGroup("Imagine+") {
             ContentView()
                 .environment(store)
+                .environment(\.locale, Locale(identifier: language.rawValue))
+                .environment(\.layoutDirection, language.isRTL ? .rightToLeft : .leftToRight)
         }
         .windowStyle(.automatic)
         .windowToolbarStyle(.unified(showsTitle: false))
@@ -70,6 +74,8 @@ struct ImagineMacApp: App {
         Settings {
             SettingsView()
                 .environment(store)
+                .environment(\.locale, Locale(identifier: language.rawValue))
+                .environment(\.layoutDirection, language.isRTL ? .rightToLeft : .leftToRight)
         }
     }
 }
