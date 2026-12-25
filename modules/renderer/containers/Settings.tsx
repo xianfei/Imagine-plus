@@ -355,7 +355,7 @@ function Settings(props: IProps & IDispatchProps) {
             the window draggable while settings cover the action bar) */}
         <header
           data-tauri-drag-region="deep"
-          className="settings-header"
+          className={isMac ? 'settings-header -mac' : 'settings-header'}
           style={{ paddingLeft: navigator.platform.startsWith('Mac') ? '135px' : '55px' }}
         >
           <h1>{__('settings')}</h1>

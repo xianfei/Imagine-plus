@@ -16,6 +16,7 @@ interface IModalProps {
 
 export default class Modal extends PureComponent<IModalProps, Empty> {
   render() {
+    const isMac = navigator.platform.startsWith('Mac')
     return (
       <Portal>
         <TransitionGroup
@@ -27,8 +28,8 @@ export default class Modal extends PureComponent<IModalProps, Empty> {
                 <div className="modal">
                   <button
                     type="button"
-                    className="close"
-                    style={{ left: navigator.platform.startsWith('Mac') ? '85px' : '5px' }}
+                    className={classnames('close', { '-mac': isMac })}
+                    style={{ left: isMac ? '85px' : '5px' }}
                     onClick={this.props.onClose}
                   >
                     <Icon name="up" className="classic-back-icon" />

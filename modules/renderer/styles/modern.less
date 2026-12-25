@@ -280,6 +280,12 @@ html[data-appearance] {
     align-items: center;
     gap: 8px;
     box-sizing: border-box;
+    padding-left: 12px !important;
+
+    &.-mac {
+      padding-left: 90px !important;
+      padding-right: 14px !important;
+    }
 
     // Soft progressive atmospheric blur wash behind toolbar buttons
     &::before {
@@ -405,7 +411,7 @@ html[data-appearance] {
 
     .title-app-name {
       color: var(--ink);
-      margin-left: 6px;
+      margin-left: 4px;
       font-size: 13.5px;
       font-weight: 600;
       line-height: 1;
@@ -801,11 +807,14 @@ html[data-appearance] {
     border-radius: 50%;
     padding: 0;
     top: 9px;
+    left: 12px !important;
     width: 36px;
     height: 36px;
     z-index: 35;
     color: var(--ink);
     transition: transform 0.15s ease, box-shadow 0.18s ease, background 0.18s ease;
+
+    &.-mac { left: 90px !important; }
 
     .classic-back-icon { display: none; }
     .modern-back-icon {
@@ -831,7 +840,11 @@ html[data-appearance] {
   // Settings Page (translucent glass controls)
   // =========================================================================
   .settings-page {
-    .settings-header h1 { color: var(--ink); }
+    .settings-header {
+      padding-left: 60px !important;
+      &.-mac { padding-left: 138px !important; }
+      h1 { color: var(--ink); }
+    }
     .apply-button {
       .glass-prominent();
       padding: 8px 16px;
@@ -1025,9 +1038,12 @@ html[data-appearance] {
       z-index: 30;
       display: flex;
       align-items: center;
-      padding-right: 18px;
+      padding-left: 58px !important;
+      padding-right: 14px;
       box-sizing: border-box;
       gap: 10px;
+
+      &.-mac { padding-left: 136px !important; }
 
       .alone-filename {
         .glass();

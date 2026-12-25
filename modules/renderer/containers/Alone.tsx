@@ -266,7 +266,7 @@ class Alone extends PureComponent<IAloneProps & IAloneDispatchProps, IAloneState
     return (
       <header
         data-tauri-drag-region="deep"
-        className="alone-header"
+        className={classnames('alone-header', { '-mac': isMac })}
         style={{ paddingLeft: isMac ? '126px' : '58px' }}
       >
         <span className="alone-filename" title={task.image.originalName}>

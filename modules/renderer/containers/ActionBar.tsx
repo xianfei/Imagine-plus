@@ -132,8 +132,15 @@ function ActionBar({
     }
   }, [savePopperVisible, clearPopperVisible])
 
+  const isMac = navigator.platform.startsWith('Mac')
+  const isWin = navigator.platform.startsWith('Win')
+
   return (
-    <div data-tauri-drag-region="deep" className="action-bar" style={{ paddingLeft: navigator.platform.startsWith('Mac') ? '78px' : '0', paddingRight: navigator.platform.startsWith('Win') ? '150px' : '10px' }}>
+    <div
+      data-tauri-drag-region="deep"
+      className={classnames('action-bar', { '-mac': isMac })}
+      style={{ paddingLeft: isMac ? '78px' : '0', paddingRight: isWin ? '150px' : '10px' }}
+    >
 
       <Tooltip title={__('add')} placement="bottom">
         <button type="button" className="btn-add" onClick={onAdd}>
