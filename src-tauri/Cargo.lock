@@ -2301,7 +2301,7 @@ dependencies = [
 
 [[package]]
 name = "imagine-core"
-version = "0.13.0"
+version = "0.15.0"
 dependencies = [
  "bytemuck",
  "cc",
@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "imagine-ffi"
-version = "0.13.0"
+version = "0.15.0"
 dependencies = [
  "imagine-core",
  "serde",
@@ -2342,7 +2342,7 @@ dependencies = [
 
 [[package]]
 name = "imagine-plus"
-version = "0.13.0"
+version = "0.15.0"
 dependencies = [
  "imagine-core",
  "log",

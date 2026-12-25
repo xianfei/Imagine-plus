@@ -1,105 +1,161 @@
 # Imagine Plus
 
-## Native macOS SwiftUI Edition (macOS 26+)
+A fast, lightweight desktop app for batch image optimization, resizing, and format conversion on **macOS**, **Windows**, and **Linux** — powered by a shared native Rust codec engine (`imagine-core`).
 
-We now offer a native **SwiftUI** edition on macOS featuring Apple's **Liquid Glass** design language, powered by the same high-performance native Rust codec core (`imagine-core`). It requires **macOS 26 or later**.
+## Two Desktop Editions
+
+### Native macOS SwiftUI Edition (macOS 26+)
+
+Built natively with **SwiftUI** and Apple's **Liquid Glass** design language on top of `imagine-core` via FFI (`imagine-ffi`). Requires **macOS 26 or later**.
 
 ![Imagine+ Native macOS SwiftUI Edition](docs/macos-swiftui-preview.webp)
 
-If you are running an earlier version of macOS, prefer the classic interface, or are on Windows/Linux, you can continue using the classic **Tauri 2** edition below.
+### Cross-Platform Tauri 2 Edition (macOS, Windows, Linux)
+
+Built with [Tauri 2](https://v2.tauri.app/) + React using the system webview (no Electron or Node.js runtime). Supports live switching between **Classic**, **Modern Light**, and **Modern Dark** appearances (similar to SwiftUI Edition).
 
 ![Classic Tauri Screenshot](https://github.com/user-attachments/assets/a0ad2640-41bc-48e1-8f7e-95c95886c2b7)
 
+## Highlights
 
-What's changed in this fork:
+- **Wide format & animation support**: JPG, PNG / APNG, WebP, AVIF, HEIC, GIF, BMP, multi-page PDF, and camera RAW (macOS)
+- **Interactive split comparison**: inspect before/after side by side with zoom (`Fit` / `1:1` / up to `16×`), pan, backdrop swatches, live quality/format tuning, and HDR preview toggle
+- **HDR, 10-bit & RAW workflow**: preserve 10-bit output for high bit-depth AVIF/HEIC sources, enable in-app HDR preview, or choose between **Natural** and **Vivid** highlight tone mapping when exporting to SDR
+- **PDF page rendering**: import single- or multi-page PDFs with configurable DPI (72 / 150 / 300 / custom 36–600 PPI) and optional white background fill
+- **Batch resizing**: constrain by max long edge, max short edge, or percentage scale across the whole queue
+- **Flexible defaults & Quality Matrix**: map default output formats per input format, override quality/colors per input → output pair, keep EXIF/ICC metadata, toggle progressive JPEG, and view total original vs. output sizes
+- **14 languages** across both Tauri and SwiftUI
 
-- UI improvements
-- More features (keep metadata, progressive encode, etc.)
-- Comparison mode
-- Refactor with [Tauri 2](https://v2.tauri.app/) for a smaller desktop app bundle (v0.10 and above)
-- Support more formats (see the table below)
+<img width="500" alt="Batch resize panel" src="https://github.com/user-attachments/assets/8ec2e38c-8ba5-4415-ba21-bb1855e87f34" />
 
-|  | from JPG | from PNG | from WebP | from AVIF | from HEIC | from BMP | from GIF |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| to JPG | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| to PNG | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| to WebP | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| to HEIC | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| to AVIF | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| to GIF | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+## Supported Format Conversions
 
-GIF, APNG (`.png` or `.apng`), animated WebP and animated AVIF (`.avif` or
-`.avifs`) can be compressed, resized and converted between all four formats.
-The animation badge switches playback on or off for previews. JPEG, HEIC and the first-frame export
-options show a warning that the remaining frames will be discarded.
+| Output \ Input | JPG | PNG / APNG | WebP | AVIF | HEIC | GIF | BMP | PDF | RAW *(macOS)* |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **JPG** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **PNG / APNG** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **WebP** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **AVIF** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **HEIC** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **GIF** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
-Settings can also store quality by input/output format pair (color count for
-PNG and GIF) and show the total original and output sizes for completed tasks at the bottom of the list.
-
-- Added batch image resizing function (v0.9 and above)
-
-<img width="500" alt="ScreenShot_2026-03-15_152835_450" src="https://github.com/user-attachments/assets/8ec2e38c-8ba5-4415-ba21-bb1855e87f34" />
-
+- **Animations**: GIF, APNG (`.png` / `.apng`), animated WebP, and animated AVIF (`.avif` / `.avifs`) can be compressed, resized, and converted freely between all four animated formats. Use the animation badge to pause/play previews, or export the first frame only. Converting an animation to a static format (JPG, HEIC, or still mode) prompts before discarding frames.
+- **PDF**: Each page is rasterized via `hayro` at the configured PPI and added as an image task.
+- **Camera RAW (macOS only)**: Decoded via macOS ImageIO / CoreImage with HDR / high-bit-depth support.
 
 ## Install
 
-For Windows, macOS and Linux, download binaries from:
+Download prebuilt binaries for **macOS**, **Windows**, and **Linux** (`x64` and `arm64`) from [GitHub Releases](https://github.com/xianfei/Imagine-plus/releases).
 
-[https://github.com/xianfei/Imagine-plus/releases](https://github.com/xianfei/Imagine-plus/releases)
+### macOS *(Signed & Notarized)*
 
- - `Imagine-Setup-x.y.z.exe`      - *Windows*
- - `Imagine-x.y.z.dmg`            - *macOS*
- - `Imagine-0.4.1-x.y.z.AppImage` - *Linux*
+| Edition | Apple Silicon (`arm64`) | Intel (`x64`) | Requirement |
+| --- | --- | --- | --- |
+| **Native SwiftUI** | `ImaginePlus_macOS_<version>_arm64-swiftui.dmg` | `ImaginePlus_macOS_<version>_x64-swiftui.dmg` | macOS 26+ |
+| **Tauri 2** | `ImaginePlus_macOS_<version>_arm64-tauri.dmg` | `ImaginePlus_macOS_<version>_x64-tauri.dmg` | Earlier macOS or Classic/Modern web UI |
 
-### Install on linux
+Open the `.dmg` and drag **ImaginePlus.app** to **Applications**.
 
-App for linux is distributed in [AppImage](http://appimage.org/) format.
-Install it with command line:
+### Windows (`x64` & `arm64`)
 
-```bash
-chmod a+x Imagine-x.y.z-x86_64.AppImage # make executable
-./Imagine-x.y.z-x86_64.AppImage # install and run
-```
+- **NSIS Installer**: `ImaginePlus_Windows_<version>_<arch>-setup.exe`
+- **MSI Installer**: `ImaginePlus_Windows_<version>_<arch>_en-US.msi`
+- **Portable (no install)**: `ImaginePlus_Windows_<version>_<arch>-portable.exe`
+
+### Linux (`x64` & `arm64`)
+
+- **Debian / Ubuntu (`.deb`)**:
+  ```bash
+  sudo apt install ./ImaginePlus_Linux_<version>_<arch>.deb
+  ```
+- **Fedora / RHEL / openSUSE (`.rpm`)**:
+  ```bash
+  sudo dnf install ./ImaginePlus_Linux_<version>_<arch>.rpm
+  ```
+- **AppImage**:
+  ```bash
+  chmod +x ImaginePlus_Linux_<version>_<arch>.AppImage
+  ./ImaginePlus_Linux_<version>_<arch>.AppImage
+  ```
 
 ## Build and Contribute
 
-This branch is the [Tauri 2](https://v2.tauri.app/) edition: the app shell
-is Rust (`src-tauri/`) and image processing runs on a statically linked
-Rust codec stack — mozjpeg for JPEG (the same encoder sharp used),
-libimagequant palette quantization for PNG, libwebp for WebP, ravif
-(rav1e) for still AVIF and libavif/libaom for AVIF sequences (CMake 3.22+ required
-at build time), Heifer for still HEIC encoding and output previews, macOS ImageIO for still HEIC/AVIF decode with a webview
-libheif fallback elsewhere, and fast_image_resize for SIMD Lanczos3
-resizing. EXIF/ICC metadata is preserved via img-parts. The native codecs
-are bundled into the app.
+### Architecture
 
-Node.js is only needed as a build tool (Vite bundles the React UI);
-there is no Node runtime in the shipped app.
+```mermaid
+flowchart TB
+    subgraph TauriApp["Cross-Platform Edition (macOS / Windows / Linux)"]
+        ReactUI["React + Redux UI (modules/renderer/)"]
+        Bridge["ImagineAPI Bridge (modules/bridge/)"]
+        TauriShell["Tauri 2 Rust Shell (src-tauri/src/)"]
+        ReactUI -->|"IPC invoke & events"| Bridge
+        Bridge --> TauriShell
+    end
+
+    subgraph SwiftApp["Native macOS Edition (macOS 26+)"]
+        SwiftUI["SwiftUI Liquid Glass UI (macos/Sources/ImagineMac/)"]
+        FFI["C ABI FFI Static Lib (src-tauri/crates/imagine-ffi/)"]
+        SwiftUI -->|"CImagineFFI / RustBridge"| FFI
+    end
+
+    subgraph Core["Shared Native Rust Engine (src-tauri/crates/imagine-core/)"]
+        Pipeline["Optimization Pipeline, Resource Budgets & Cache"]
+        Codecs["Codecs: mozjpeg, imagequant/png, webpx, ravif, libavif/libaom, heifer, gif"]
+        Extras["PDF (hayro), SIMD Resize (fast_image_resize), Color/HDR (moxcms), EXIF/ICC (img-parts)"]
+        MacDecode["macOS ImageIO / CoreImage (RAW & HDR decode)"]
+        Pipeline --> Codecs
+        Pipeline --> Extras
+        Pipeline --> MacDecode
+    end
+
+    TauriShell --> Pipeline
+    FFI --> Pipeline
+```
+
+- **`src-tauri/crates/imagine-core`**: Shared native Rust image processing engine (decode, encode, color management, HDR tone mapping, PDF rendering, SIMD resizing, and content-addressed caching).
+- **`src-tauri/` + `modules/`**: Cross-platform Tauri 2 desktop app — React/Redux/Vite renderer talks through `modules/bridge/` to the Rust Tauri shell (`src-tauri/src/`), which calls `imagine-core` directly. Node.js is only used at build time; the shipped app contains no Node.js runtime.
+- **`src-tauri/crates/imagine-ffi` + `macos/`**: Native macOS SwiftUI app calling `imagine-core` through the statically linked C FFI library (`libimagine_ffi.a`).
+
+### Prerequisites
+
+- **All platforms**: [Node.js](https://nodejs.org/) 20+, [Rust](https://rustup.rs/) (stable), and **CMake 3.22+** (required to build `libaom-sys` for AVIF).
+- **x86_64 builds** (`Windows x64`, `Linux x64`, `macOS x64`): **NASM** (required for `rav1e`'s x86_64 SIMD assembly; `arm64` uses NEON and does not require NASM).
+- **Linux**:
+  ```bash
+  sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev \
+    librsvg2-dev patchelf libgtk-3-dev xdg-utils
+  ```
+- **macOS SwiftUI edition**: Xcode with **macOS 26+ SDK** (Swift 6.2+).
+
+### Build & Test Commands
 
 ```bash
 git clone https://github.com/xianfei/Imagine-plus.git
+cd Imagine-plus
 npm install
-npm run dev      # tauri dev (requires the Rust toolchain)
-npm run build    # package (bundle in src-tauri/target/release/bundle)
-npm test         # tsc + jest
-cd src-tauri && cargo test   # Rust image pipeline tests
+
+# Tauri 2 app
+npm run dev       # run Vite dev server + Tauri backend
+npm run build     # build renderer + release bundle in src-tauri/target/release/bundle
+
+# Native macOS SwiftUI app (requires macOS 26+ SDK / Xcode)
+./macos/build-app.sh release
+# Optional: package a DMG directly
+OUTPUT_DMG=dist/ImaginePlus.dmg ./macos/build-app.sh release
+
+# Checks & tests
+npm run lint                                    # tsc --noEmit + ESLint
+npm test                                        # tsc --noEmit + Jest
+cargo test --manifest-path src-tauri/Cargo.toml # Rust core & FFI tests
+swift test --package-path macos                 # macOS SwiftUI localization tests
 ```
 
-To build the native macOS SwiftUI edition (requires macOS 26+ SDK / Xcode):
+### Licensing & Known Notes
 
-```bash
-./macos/build-app.sh release   # builds imagine-ffi + SwiftUI app -> macos/.build/Imagine+.app
-```
+- PNG palette quantization uses [libimagequant](https://github.com/ImageOptim/libimagequant) (`pngquant`), which is licensed under **GPL-3.0-or-later**. Distributed binaries bundling `libimagequant` are therefore subject to **GPL-3.0**.
+- Interlaced (Adam7) PNG output is not supported because the Rust `png` encoder does not write Adam7 interlaced streams.
 
-PNG quantization uses
-[libimagequant](https://github.com/ImageOptim/libimagequant) (the pngquant
-engine). Note that libimagequant is **GPL-3.0-or-later**, so distributed
-builds of the Tauri edition are effectively GPL-3.0 licensed.
+## Built On
 
-Known gaps vs the Electron build: interlaced PNG output is not supported
-(the png crate encoder cannot write Adam7).
-
-## Built on
-
- - [Tauri 2](https://v2.tauri.app/): build small cross-platform desktop apps with a Rust backend and system webviews
- - [mozjpeg](https://github.com/mozilla/mozjpeg), [libimagequant](https://github.com/ImageOptim/libimagequant), [libwebp](https://developers.google.com/speed/webp), [ravif](https://github.com/kornelski/cavif-rs), [fast_image_resize](https://github.com/cykooz/fast_image_resize), [image-rs](https://github.com/image-rs/image): the Rust image codec stack
+- **Desktop Shells**: [Tauri 2](https://v2.tauri.app/) (cross-platform), [SwiftUI](https://developer.apple.com/xcode/swiftui/) (native macOS 26+)
+- **Image Codecs & Processing**: [mozjpeg](https://github.com/mozilla/mozjpeg) (JPEG), [libimagequant](https://github.com/ImageOptim/libimagequant) & [png](https://github.com/image-rs/image-png) (PNG/APNG), [webpx](https://crates.io/crates/webpx) / [libwebp](https://developers.google.com/speed/webp) (WebP), [ravif](https://github.com/kornelski/cavif-rs) & [libavif](https://github.com/AOMediaCodec/libavif) / [libaom](https://aomedia.googlesource.com/aom/) (AVIF), [heifer](https://crates.io/crates/heifer) (HEIC), [hayro](https://github.com/LaurenzV/hayro) (PDF), [fast_image_resize](https://github.com/cykooz/fast_image_resize) (SIMD Lanczos3), [moxcms](https://github.com/awxkee/moxcms) & [img-parts](https://github.com/image-rs/img-parts) (ICC/EXIF), [image-rs](https://github.com/image-rs/image)

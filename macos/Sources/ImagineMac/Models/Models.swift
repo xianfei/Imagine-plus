@@ -406,7 +406,7 @@ struct UpdateInfo: Equatable, Sendable {
     let isSimulated: Bool
 
     static let currentAppVersion: String = {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.13.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.15.0"
     }()
 }
 

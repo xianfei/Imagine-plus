@@ -622,11 +622,11 @@ final class AppStore {
             """
 
         availableUpdate = UpdateInfo(
-            version: "0.14.0",
-            title: "Imagine+ v0.14.0",
+            version: "0.16.0",
+            title: "Imagine+ v0.16.0",
             notes: notes,
             releaseURL: URL(string: "https://github.com/xianfei/Imagine-plus/releases")!,
-            publishedDate: "2026-12-19",
+            publishedDate: "2026-12-25",
             isSimulated: true
         )
         if presentSheet {
